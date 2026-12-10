@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/dts-v1/;
+
+#include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+/* R77 addresses from Cudy's GPL kernel/dts/6764/6764.dtsi and its periph
+ * UART node. In particular, UART0 is at 0xff812000, not 0x80012000.
+ * Keep the image to CPU, coherency setup, interrupt controller, timer and UART.
+ */
+/memreserve/ 0x00000000 0x00108000;
+
+/ {
+	model = "Cudy WR3600 V1/R77 (independent diagnostic port)";
+	compatible = "brcm,bcm96764", "brcm,bcmbca";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	interrupt-parent = <&gic>;
+
+	aliases { serial0 = &uart0; };
+	chosen {
+		stdout-path = "serial0:115200n8";
+		bootargs = "console=ttyAMA0,115200 earlycon=pl011,0xff812000 rdinit=/init loglevel=8 ignore_loglevel panic=5";
+	};
+
+	/* Confirmed by DDR training, the factory boot log and the live stock DTB. */
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x20000000>;
+	};
+
+	ccb@81201000 {
+		compatible = "brcm,ccb";
+		reg = <0x81201000 0x80>;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		cpu@0 {
+			device_type = "cpu"; compatible = "arm,cortex-a7";
+			reg = <0>; enable-method = "psci";
+		};
+		cpu@1 {
+			device_type = "cpu"; compatible = "arm,cortex-a7";
+			reg = <1>; enable-method = "psci";
+		};
+		cpu@2 {
+			device_type = "cpu"; compatible = "arm,cortex-a7";
+			reg = <2>; enable-method = "psci";
+		};
+		cpu@3 {
+			device_type = "cpu"; compatible = "arm,cortex-a7";
+			reg = <3>; enable-method = "psci";
+		};
+	};
+
+	psci {
+		compatible = "arm,psci-0.2";
+		method = "smc";
+	};
+
+	timer {
+		compatible = "arm,armv7-timer";
+		interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>,
+			     <GIC_PPI 14 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>,
+			     <GIC_PPI 11 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>,
+			     <GIC_PPI 10 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_LOW)>;
+		arm,cpu-registers-not-fw-configured;
+	};
+
+	gic: interrupt-controller@81001000 {
+		compatible = "arm,cortex-a7-gic";
+		#interrupt-cells = <3>;
+		#address-cells = <0>;
+		interrupt-controller;
+		reg = <0x81001000 0x1000>, <0x81002000 0x2000>;
+		interrupts = <GIC_PPI 9 (GIC_CPU_MASK_SIMPLE(4) | IRQ_TYPE_LEVEL_HIGH)>;
+	};
+
+	uartclk: clock-uart {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <50000000>;
+	};
+
+	uart0: serial@ff812000 {
+		compatible = "arm,pl011", "arm,primecell";
+		reg = <0xff812000 0x1000>;
+		interrupts = <GIC_SPI 32 IRQ_TYPE_LEVEL_HIGH>;
+		clocks = <&uartclk>, <&uartclk>;
+		clock-names = "uartclk", "apb_pclk";
+	};
+};

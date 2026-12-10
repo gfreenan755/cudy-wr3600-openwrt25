@@ -1,0 +1,93 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+
+cudy_prepare_overlay_maintenance() (
+	set -eu
+	umask 077
+	local request=/sys/class/ubi/ubi0_19 old=/tmp/cudy-overlay-source
+	local saved=/tmp/cudy-overlay-config kind file source volume port
+	[ "$(cat /tmp/sysinfo/board_name)" = cudy,wr3600-v1 ] || exit 1
+	[ "$(cat "$request/name")" = owrt_expand ] || exit 1
+	[ "$(cat "$request/type"):$(cat "$request/upd_marker"):$(cat "$request/corrupted")" = static:0:0 ] || exit 1
+	[ "$(cat "$request/data_bytes")" -le 64 ] || exit 1
+	for volume in 10 11 15; do
+		[ ! -e "/sys/class/ubi/ubi0_$volume" ] || exit 1
+	done
+	[ "$(cat /sys/class/ubi/ubi0_16/name)" = owrt_data ] || exit 1
+	[ "$(cat /sys/class/ubi/ubi0_16/upd_marker):$(cat /sys/class/ubi/ubi0_16/corrupted)" = 0:0 ] || exit 1
+	read -r magic kind port extra < /dev/ubi0_19 || exit 1
+	[ "$magic" = CUDY_OVERLAY_MAINTENANCE_V1 ] && [ -z "$extra" ] || exit 1
+	case "$kind" in password|key) ;; *) exit 1 ;; esac
+	case "$port" in ''|*[!0-9]*) exit 1 ;; esac
+	[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || exit 1
+	mkdir -p "$old" "$saved/config" "$saved/dropbear" || exit 1
+	mount -t ubifs -o ro /dev/ubi0_16 "$old" || exit 1
+	trap 'umount "$old"' EXIT
+	for file in config/network config/firewall config/dhcp shadow \
+		dropbear/authorized_keys dropbear/dropbear_ed25519_host_key \
+		dropbear/dropbear_rsa_host_key dropbear/dropbear_ecdsa_host_key; do
+		source="$old/upper/etc/$file"
+		[ -f "$source" ] && [ ! -L "$source" ] || continue
+		cp -p "$source" "$saved/$file" || exit 1
+	done
+	[ -s "$saved/config/network" ] || exit 1
+	[ -s "$saved/dropbear/dropbear_ed25519_host_key" ] ||
+		[ -s "$saved/dropbear/dropbear_rsa_host_key" ] ||
+		[ -s "$saved/dropbear/dropbear_ecdsa_host_key" ] || exit 1
+	if [ "$kind" = password ]; then
+		awk -F: '$1 == "root" && $2 ~ /^\$/ { ok=1 } END { exit !ok }' "$saved/shadow" || exit 1
+	else
+		[ -s "$saved/dropbear/authorized_keys" ] || exit 1
+	fi
+	printf '%s %s\n' "$kind" "$port" > "$saved/auth" || exit 1
+	umount "$old" || exit 1
+	trap - EXIT
+	# Consume the request only after the installed overlay is safely unmounted.
+	ubirmvol /dev/ubi0 -n 19 || exit 1
+	sync
+)
+
+cudy_apply_overlay_maintenance() (
+	set -eu
+	umask 077
+	local saved=/tmp/cudy-overlay-config password=off kind port file
+	read -r kind port < "$saved/auth" || exit 1
+	if [ "$kind" = password ]; then password=on; fi
+	mkdir -p /etc/dropbear /etc/config || exit 1
+	[ ! -f "$saved/shadow" ] || cp -p "$saved/shadow" /etc/shadow || exit 1
+	cp -p "$saved/dropbear/"* /etc/dropbear/ || exit 1
+	for file in network firewall dhcp; do
+		[ ! -f "$saved/config/$file" ] || cp -p "$saved/config/$file" "/etc/config/$file" || exit 1
+	done
+	cat > /etc/config/dropbear <<CONFIG || exit 1
+config dropbear 'overlay_maintenance'
+	option Interface 'lan'
+	option Port '$port'
+	option RootLogin 'on'
+	option PasswordAuth '$password'
+	option RootPasswordAuth '$password'
+CONFIG
+	# This RAM-only copy keeps its prepared access settings on the first boot.
+	rm -f /etc/uci-defaults/99-cudy-ram || exit 1
+	rm -f "$saved"/config/* "$saved"/dropbear/* "$saved/shadow" "$saved/auth" || exit 1
+	rmdir "$saved/config" "$saved/dropbear" "$saved" /tmp/cudy-overlay-source || exit 1
+	touch /tmp/cudy-overlay-maintenance
+)
+
+mount_root() {
+	if [ "$1" = start ] && [ -e /sys/class/ubi/ubi0_19 ] &&
+	   cudy_prepare_overlay_maintenance; then
+		if ! /sbin/mount_root ram; then
+			echo 'Could not start the RAM overlay; rebooting normally' >&2
+			reboot -f
+			return 1
+		fi
+		if ! cudy_apply_overlay_maintenance; then
+			echo 'Could not configure maintenance SSH; rebooting normally' >&2
+			reboot -f
+			return 1
+		fi
+	else
+		/sbin/mount_root "$@"
+	fi
+}

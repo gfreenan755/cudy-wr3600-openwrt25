@@ -1,0 +1,12 @@
+{
+  "luci-cudy-wifi-settings": {
+    "description": "Read, save and apply the private Cudy Wi-Fi profile",
+    "read": { "ubus": {
+      "cudy-wifi-settings": ["status"],
+      "hostapd.wl0": ["get_status", "get_clients"],
+      "hostapd.wl1": ["get_status", "get_clients"],
+      "iwinfo": ["assoclist", "info"]
+    } },
+    "write": { "ubus": { "cudy-wifi-settings": ["save", "apply"] } }
+  }
+}

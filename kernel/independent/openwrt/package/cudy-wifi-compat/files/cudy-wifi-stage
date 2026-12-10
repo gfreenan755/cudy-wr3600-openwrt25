@@ -1,0 +1,194 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+stage=${1:-status}
+K=/lib/modules/$(uname -r)
+logs=/tmp/cudy-wifi-test
+mkdir -p "$logs"
+
+verify_vendor() {
+	(cd "$K" && sha256sum -c /usr/share/cudy-wifi/vendor.SHA256SUMS)
+}
+
+load() {
+	module=$1
+	shift
+	if [ -d "/sys/module/$module" ]; then
+		echo "$module already loaded"
+		return
+	fi
+	dmesg > "$logs/before-$module.log"
+	echo "Loading $module $*"
+	if ! insmod "$K/$module.ko" "$@"; then
+		dmesg > "$logs/after-$module.log"
+		tail -n 50 "$logs/after-$module.log"
+		exit 1
+	fi
+	dmesg > "$logs/after-$module.log"
+}
+
+check_cpu_attributes() {
+	[ ! -d /sys/module/h30_rx_snapshot ] || { echo 'RX diagnostic already loaded; save logs'; exit 1; }
+	load h30_rx_snapshot cpu_only=1
+	rmmod h30_rx_snapshot
+	dmesg | grep -F 'H30_CPU_ATTR cpu=' | tail -n 4 > "$logs/cpu-attributes.log"
+	cat "$logs/cpu-attributes.log"
+	for cpu in 0 1 2 3; do
+		grep -E "H30_CPU_ATTR cpu=$cpu .*prrr=000a81a8 nmrr=555540e0 ttbr=[0-9a-f]{6}4a" \
+			"$logs/cpu-attributes.log" >/dev/null || {
+			echo "CPU $cpu does not show the required outer-shareable attributes; stop before radio loading"
+			exit 1
+		}
+	done
+	touch "$logs/cpu-attributes.passed"
+	echo 'All four CPUs show the GPL-derived outer-shareable memory and TTBR attributes.'
+}
+
+case "$stage" in
+cpu-check)
+	check_cpu_attributes
+	;;
+status)
+	uname -r
+	echo 'Watchdog deadline (last kernel setting):'
+	dmesg | grep -F 'bcm96764: watchdog kick deadline set' | tail -n 1 || true
+	ip -br link
+	iw dev
+	;;
+selftest)
+	kernel=$(uname -r)
+	case "$kernel" in
+	6.6.144|6.12.112) ;;
+	*) echo 'Wi-Fi self-tests require the matching WR3600 kernel.' >&2; exit 1 ;;
+	esac
+	[ ! -d /sys/module/wl ] || { echo 'Run the shim test before loading vendor Wi-Fi'; exit 1; }
+	[ ! -d /sys/module/bcm_shim ] || { echo 'Shim already loaded; self-tests require a fresh RAM boot'; exit 1; }
+	check_cpu_attributes
+	if [ -f /etc/cudy-public-release ] || [ "$kernel" = 6.12.112 ]; then
+		umask 077
+		device=/tmp/cudy-device
+		mkdir -p "$device"
+		chmod 0700 "$device"
+		volume=/sys/class/ubi/ubi0_17
+		if [ "$kernel" = 6.12.112 ] && ! grep -qx private-overlay /etc/cudy-storage-mode &&
+		   [ "$(cat /sys/class/ubi/ubi0/ro_mode 2>/dev/null)" != 1 ]; then
+			echo 'Attach the image UBI partition read-only before the Wi-Fi self-test.' >&2
+			exit 1
+		fi
+		if [ "$(cat "$volume/name" 2>/dev/null)" != cudy_device ] ||
+		   [ "$(cat "$volume/type")" != static ] ||
+		   [ "$(cat "$volume/corrupted")" != 0 ] ||
+		   [ "$(cat "$volume/upd_marker")" != 0 ]; then
+			echo 'Missing usable factory calibration volume; Wi-Fi is disabled.' >&2
+			exit 1
+		fi
+		bytes=$(cat "$volume/data_bytes")
+		[ "$bytes" -gt 1119 ] && [ "$bytes" -lt 65655 ] || exit 1
+		head -c "$bytes" /dev/ubi0_17 > "$device/bundle"
+		[ "$(wc -c < "$device/bundle")" = "$bytes" ] || exit 1
+		head -c 119 "$device/bundle" > "$device/identity"
+		tail -c +120 "$device/bundle" > "$device/board.nvm"
+		{
+			IFS= read -r ET0_MAC
+			IFS= read -r WL0_MAC
+			IFS= read -r WL1_MAC
+			IFS= read -r calibration_hash
+		} < "$device/identity"
+		for mac in "$ET0_MAC" "$WL0_MAC" "$WL1_MAC"; do
+			printf '%s\n' "$mac" | grep -Eq '^([0-9a-f][02468ace]):([0-9a-f]{2}:){4}[0-9a-f]{2}$' &&
+				[ "$mac" != 00:00:00:00:00:00 ] || exit 1
+		done
+		[ "$ET0_MAC" = "$(cat /sys/class/net/eth1/address)" ] || exit 1
+		[ "$WL0_MAC" != "$WL1_MAC" ] && [ "$ET0_MAC" != "$WL0_MAC" ] &&
+			[ "$ET0_MAC" != "$WL1_MAC" ] || exit 1
+		[ "${#calibration_hash}" = 64 ] &&
+			[ "$(sha256sum "$device/board.nvm" | cut -d ' ' -f1)" = "$calibration_hash" ] || exit 1
+		if [ "$kernel" = 6.12.112 ]; then
+			mkdir -p /lib/firmware/cudy
+			cp "$device/board.nvm" /lib/firmware/cudy/board.nvm
+		fi
+	else
+		. /etc/cudy-wifi-board
+	fi
+	: "${ET0_MAC:?Missing factory identity}" "${WL0_MAC:?Missing factory identity}" "${WL1_MAC:?Missing factory identity}"
+	if [ "$kernel" = 6.12.112 ]; then
+		modprobe cfg80211
+	else
+		load sha256_generic
+		load cfg80211
+	fi
+	rx_batch=0
+	case " $(cat /proc/cmdline) " in *' cudy_rx_batch=1 '*) rx_batch=1 ;; esac
+	skb_fast_path=$rx_batch
+	if [ -f /etc/cudy-skb-fast-path ]; then skb_fast_path=1; fi
+	archer_rx=0
+	if [ -f /etc/cudy-archer-rx ]; then archer_rx=1; fi
+	archer_tx=0
+	if [ -f /etc/cudy-archer-tx ]; then archer_tx=1; fi
+	parallel_prep=0
+	if [ -f /etc/cudy-parallel-prep ]; then parallel_prep=1; fi
+	tx_profile=0
+	if [ -f /etc/cudy-lan-profile ]; then tx_profile=1; fi
+	load bcm_shim dma_selftest=1 skb_selftest=1 skb_bridge_selftest=1 skb_tx_room_selftest=1 \
+		archer_rx_handoff="$archer_rx" \
+		archer_tx_handoff="$archer_tx" \
+		parallel_packet_prep="$parallel_prep" \
+		tx_profile_enabled="$tx_profile" \
+		skb_fast_path="$skb_fast_path" skb_rx_batch="$rx_batch" skb_rx_pool="$rx_batch" \
+		netdev_selftest=1 netdev_write_selftest=1 netdev_lifecycle_selftest=1 \
+		wiphy_selftest=1 wdev_selftest=1 custom_reg_selftest=1 xmit_handshake=1 \
+		et0macaddr="$ET0_MAC" wl0_hwaddr="$WL0_MAC" wl1_hwaddr="$WL1_MAC"
+	dmesg > "$logs/selftest.log"
+	for marker in DMA419_SELFTEST SKB419_SELFTEST SKB419_BRIDGE NETDEV419_SELFTEST \
+		NETDEVWRITE_SELFTEST NETDEV419_LIFECYCLE WIPHY419_SELFTEST \
+		WIPHY419_LIFECYCLE_SELFTEST WIPHY419_VENDOR_SELFTEST WDEV419_SELFTEST \
+		WDEV419_ADOPT_SELFTEST CUSTOM_REG_RTNL_SELFTEST CUSTOM_REG_ASYNC_SELFTEST SKB419_TX_ROOM; do
+		grep -F "$marker PASS" "$logs/selftest.log" >/dev/null || {
+			echo "Missing success marker: $marker; stop here and save dmesg"
+			tail -n 100 "$logs/selftest.log"
+			exit 1
+		}
+	done
+	touch "$logs/selftest.passed"
+	echo 'All requested shim self-test success markers found; save dmesg for review.'
+	dmesg | tail -n 100
+	;;
+radios)
+	[ -d /sys/module/bcm_shim ] && [ -f "$logs/selftest.passed" ] || { echo 'Run and review the shim self-test first'; exit 1; }
+	load h30_ubus_all port_mask=127
+	load vpcie66
+	load h30_irqgate
+	echo 'Radio bus enumerated; radio IRQs remain gated. No vendor drivers or AP started.'
+	dmesg | tail -n 100
+	;;
+vendor-base)
+	[ -f "$logs/selftest.passed" ] && [ -d /sys/module/h30_irqgate ] || {
+		echo 'Run selftest and radios first'; exit 1;
+	}
+	verify_vendor
+	load h30_bpm_live enable=1 disable_xpm=1
+	load wlshared
+	load hnd
+	echo 'Vendor support modules loaded; main Wi-Fi driver remains a separate probe.'
+	dmesg | tail -n 40
+	;;
+probe)
+	[ -f "$logs/selftest.passed" ] && [ -d /sys/module/hnd ] && [ -d /sys/module/h30_irqgate ] || {
+		echo 'Run selftest, radios and vendor-base first'; exit 1;
+	}
+	[ ! -d /sys/module/wl ] || { echo 'Main driver already loaded; save logs instead of repeating the probe'; exit 1; }
+	verify_vendor
+	echo 8 > /proc/sys/kernel/printk
+	echo 30 > /proc/sys/kernel/panic
+	cat /sys/module/hnd/sections/.text > /sys/module/bcm_shim/parameters/open_trace_hnd_text
+	echo 'HND text base:'
+	cat /sys/module/hnd/sections/.text
+	echo '<6>cudy-wifi: probing main vendor driver; radio IRQs gated; no AP started' > /dev/kmsg
+	load wl
+	echo 'Main Wi-Fi driver probe returned; keep IRQs gated and save diagnostics.'
+	ip -br link
+	iw dev
+	dmesg | tail -n 100
+	;;
+*) echo 'Usage: cudy-wifi-stage status|cpu-check|selftest|radios|vendor-base|probe'; exit 2 ;;
+esac

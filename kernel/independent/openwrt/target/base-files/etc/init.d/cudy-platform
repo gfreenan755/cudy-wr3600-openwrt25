@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+START=09
+
+boot() {
+	if [ -f /etc/cudy-public-release ]; then
+		[ ! -e /proc/bcm96764_wdt_kick_secs ] || echo 0 > /proc/bcm96764_wdt_kick_secs
+		return
+	fi
+	[ ! -e /proc/bcm96764_wdt_kick_secs ] || echo 1800 > /proc/bcm96764_wdt_kick_secs
+	logger -t cudy-platform 'OpenWrt RAM test: configuration is temporary; watchdog deadline is 30 minutes after boot'
+}

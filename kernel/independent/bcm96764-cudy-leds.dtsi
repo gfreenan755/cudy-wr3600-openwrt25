@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/* BCM96764 R77 factory DT, periph LED controller and parallel pad routing. */
+/ {
+	led-controller@ff803004 {
+		compatible = "brcm,bca-cleds-ctrl,v2";
+		reg = <0xff803004 4>, <0xff803010 4>, <0xff803444 4>,
+		      <0xff803448 4>, <0xff80301c 4>, <0xff803020 0x200>,
+		      <0xff803460 0x20>, <0xff803018 4>, <0xff800554 0xc>;
+		reg-names = "hw_en", "sw_set", "sw_clear", "sw_status",
+			    "ch_activate", "ch_config", "out_mux", "par_polarity", "pinmux";
+		nleds = <64>;
+
+		internet {
+			compatible = "brcm,parallel-cled";
+			software_led;
+			crossbar;
+			bit = <4>;
+			brcm,pad-output = <36 3>;
+			label = "oem:green:internet";
+		};
+		wifi5g {
+			compatible = "brcm,parallel-cled";
+			software_led;
+			crossbar;
+			bit = <5>;
+			brcm,pad-output = <10 10>;
+			label = "oem:green:wifi5g";
+		};
+		wifi2g {
+			compatible = "brcm,parallel-cled";
+			software_led;
+			crossbar;
+			bit = <6>;
+			brcm,pad-output = <38 5>;
+			label = "oem:green:wifi";
+		};
+		lan {
+			compatible = "brcm,parallel-cled";
+			software_led;
+			crossbar;
+			bit = <7>;
+			brcm,pad-output = <28 28>;
+			label = "oem:green:lan";
+			linux,default-trigger = "cudy-lan-link";
+		};
+		wan {
+			compatible = "brcm,parallel-cled";
+			software_led;
+			crossbar;
+			bit = <8>;
+			brcm,pad-output = <22 22>;
+			label = "oem:green:wan";
+		};
+		power {
+			compatible = "brcm,parallel-cled";
+			software_led;
+			crossbar;
+			bit = <9>;
+			brcm,pad-output = <23 23>;
+			label = "oem:green:status";
+			linux,default-trigger = "default-on";
+		};
+	};
+};

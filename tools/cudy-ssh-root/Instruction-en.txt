@@ -1,0 +1,55 @@
+How to obtain SSH-root:
+Attention! This access will be reset every time the router reboots.
+However, the router does retain the SSH password you’ve set.
+You simply need to enable SSH on port 2222.
+
+You can do this manually, following the guide on 4pda:
+https://4pda.to/forum/index.php?showtopic=1103718&st=820#entry144676444
+In my case, the device came with firmware version 2.2.9, which lacks a VPN configuration section; therefore, I used an automated script from this project:
+https://github.com/nomorecoolnicknames/cudy-wr3600-openwrt
+(This is the same script used in my repository—thanks to the author!)
+
+How to use it:
+1. If you have attempted this before, please clear the keys in your `.ssh` and `.cudy-install` directories. Also, remove any entries related to the router from your `known_hosts` file (the default IP is 192.168.10.1).
+
+Then, proceed as follows:
+Command:
+python cudy-install.py --router 192.168.10.1 --password 'password' --ssh-only
+
+The "password" here refers to the current password for the router's web interface.
+
+What you might see:
+python cudy-install.py --router 192.168.10.1 --password 'password' --ssh-only
+ERROR: web login failed — wrong password? If you see this message even though your password is correct, simply run the command again; for some reason, the login is often rejected on the first attempt.
+
+Command:
+python cudy-install.py --router 192.168.10.1 --password 'password' --ssh-only
+Expected output:
+==> web login ok
+==> installing our key through the OpenVPN config injection
+==> root SSH accepted our key (took ~0 s)
+==> router: Broadcom BCM96764/R77  | 4.19.294 | /usr/sbin/ubiupdatevol | /bin/bcm_bootstate | rd_metadata: committed 1 valid 1,2 seq 1,2
+==> stock runs from slot 1, installing into slot 2
+==> done. Connect with: ssh -p 2222 -i C:\Users\...\.cudy-install\id_ed25519 root@192.168.10.1
+
+Command:
+ssh -p 2222 -i C:\Users\...\.cudy-install\id_ed25519 root@192.168.10.1
+Expected output:
+The authenticity of host '[192.168.10.1]:2222 ([192.168.10.1]:2222)' can't be established.
+ED25519 key fingerprint is SHA256:OgoC6Dj6WKu3taRejvXRg0crYDbHl4xxa4hF1BREVHk.
+This key is not known by any other names.
+Are you sure you want to continue connecting (yes/no/[fingerprint])? Yes.
+Warning: Permanently added '[192.168.10.1]:2222' (ED25519) to the list of known hosts.
+
+Once you have accessed the system via SSH, change the root password:
+Command:
+root@WR3600:~# passwd
+Expected output:
+Changing password for root
+New password:
+Bad password: too weak
+Retype password:
+passwd: password for root changed by root
+
+You will need this password later for the `router-status` installer.
+The stock firmware remembers it, so you do not need to change the password after every reboot!

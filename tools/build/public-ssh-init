@@ -1,0 +1,37 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+START=18
+
+# The handoff stores an 81-byte OpenSSH public line followed by the Dropbear host key.
+boot() {
+	local volume=/sys/class/ubi/ubi0_18 work bytes host
+	[ "$(cat "$volume/name" 2>/dev/null)" = cudy_access ] || return 0
+	[ "$(cat "$volume/type")" = static ] &&
+		[ "$(cat "$volume/upd_marker")" = 0 ] &&
+		[ "$(cat "$volume/corrupted")" = 0 ] || return 1
+	bytes=$(cat "$volume/data_bytes")
+	[ "$bytes" -gt 81 ] && [ "$bytes" -lt 4096 ] || return 1
+	(
+		set -eu
+		umask 077
+		work=$(mktemp -d /tmp/cudy-access.XXXXXX)
+		trap 'rm -f "$work/bundle" "$work/owner.pub" "$work/host.key"; rmdir "$work"' EXIT
+		head -c "$bytes" /dev/ubi0_18 > "$work/bundle"
+		[ "$(wc -c < "$work/bundle")" = "$bytes" ]
+		head -c 81 "$work/bundle" > "$work/owner.pub"
+		tail -c +82 "$work/bundle" > "$work/host.key"
+		grep -Eq '^ssh-ed25519 [A-Za-z0-9+/]{68}$' "$work/owner.pub"
+		dropbearkey -y -f "$work/host.key" | grep -q '^ssh-ed25519 '
+		host=/etc/dropbear/dropbear_ed25519_host_key
+		mkdir -p /etc/dropbear
+		[ -e "$host" ] || (set -C; cat "$work/host.key" > "$host")
+		[ -e /etc/dropbear/authorized_keys ] ||
+			(set -C; cat "$work/owner.pub" > /etc/dropbear/authorized_keys)
+		cmp -s "$work/host.key" "$host"
+		grep -Fxq "$(cat "$work/owner.pub")" /etc/dropbear/authorized_keys
+		if grep -Eq '^(/dev/ubi0_16|ubi0:owrt_data) /overlay ubifs rw,' /proc/mounts; then
+			sync
+			ubirmvol /dev/ubi0 -n 18
+		fi
+	)
+}

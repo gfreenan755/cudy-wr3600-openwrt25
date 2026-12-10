@@ -1,0 +1,402 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# The rpcd backend holds the profile lock across this process.
+set -eu
+umask 077
+export LC_ALL=C
+. /usr/libexec/cudy-wifi-security
+
+state=/tmp/cudy-wifi-boot
+revision=$1 reload_mask=$2 power_mask=$3
+from_width=${4:-0} to_width=${5:-0}
+mode=${6:-apply}
+width_started=0
+case "$revision" in ''|*[!0-9a-f]*) exit 1 ;; esac
+[ "${#revision}" -eq 64 ]
+case "$reload_mask:$power_mask" in [0-3]:[0-3]) ;; *) exit 1 ;; esac
+case "$from_width:$to_width" in 0:*|40:80|80:40|80:160|160:80) ;; *) exit 1 ;; esac
+case "$mode" in
+	start) [ ! -e "$state" ] && [ -f /etc/cudy-wifi-initial-setup ] ;;
+	apply) [ -f "$state/ready" ] ;;
+	*) exit 1 ;;
+esac
+work=$(mktemp -d /tmp/cudy-wifi-apply.XXXXXX)
+
+select_band() {
+	band=$1
+	case "$band" in
+	5g) dev=wl0 bit=2 ;;
+	2g) dev=wl1 bit=1 ;;
+	esac
+	conf=/tmp/cudy-ap-$band.conf
+}
+
+ctrl() {
+	hostapd_cli -p "/tmp/cudy-ap-$band" -i "$dev" "$@"
+}
+
+ap_enabled() {
+	[ "$(wl66ctl "$dev" isup)" = 1 ] &&
+	ctrl status | grep -Fxq 'state=ENABLED' || return 1
+	wifi_security_ap_ready "$conf" "$dev"
+}
+
+enabled() {
+	[ -e "/sys/class/net/br-lan/brif/$dev" ] && ap_enabled
+}
+
+option() {
+	uci -q get "cudy_wifi_boot.main.${1}_$band"
+}
+
+private_setting() {
+	local key=$1 value=$2 current
+	current=$(wl66ctl "$dev" getint "$key") || return 1
+	if [ "$current" != "$value" ]; then
+		wl66ctl "$dev" setint "$key" "$value" || return 1
+		[ "$(wl66ctl "$dev" getint "$key")" = "$value" ]
+	fi
+}
+
+power_quarters() {
+	local value
+	value=$(wl66ctl "$dev" getint qtxpower) || return 1
+	case "$value" in ''|*[!0-9]*) return 1 ;; esac
+	printf '%s\n' "$((value & 255))"
+}
+
+set_power() {
+	iw dev "$dev" set txpower fixed "$(($1 * 25))" &&
+	[ "$(power_quarters)" = "$1" ]
+}
+
+reload_ap() {
+	ctrl reload | grep -Fxq 'OK' && enabled
+}
+
+restore_band() {
+	local restored=0
+	if [ -f "$work/$band.config-touched" ]; then
+		mv -f "$work/$band.original" "$conf" &&
+			reload_ap &&
+			private_setting closednet "$(cat "$work/$band.hidden")" &&
+			private_setting ap_isolate "$(cat "$work/$band.isolate")" &&
+			[ "$(wl66ctl "$dev" ssid)" = "$(cat "$work/$band.ssid")" ] || restored=1
+	fi
+	if [ -f "$work/$band.power-touched" ]; then
+		set_power "$(cat "$work/$band.power")" || restored=1
+		if [ -f "$work/$band.power-profile" ]; then
+			mv -f "$work/$band.power-profile" "$state/power_$band" || restored=1
+		else
+			rm -f "$state/power_$band" || restored=1
+		fi
+	fi
+	return "$restored"
+}
+
+finish() {
+	local code=$? result=success
+	trap - EXIT HUP INT TERM
+	if [ "$code" -ne 0 ]; then
+		result=failed
+		if [ "$mode" = apply ] && [ "$from_width" = 0 ]; then
+			for radio in 2g 5g; do
+				select_band "$radio"
+				restore_band || result=restore_failed
+			done
+		elif [ "$width_started" = 1 ]; then
+			restore_width_switch || result=restore_failed
+		fi
+	fi
+	printf '%s %s\n' "$revision" "$result" > "$work/result"
+	mv -f "$work/result" /tmp/cudy-wifi-apply.result
+	rm -f "$work/"*
+	rmdir "$work"
+	exit "$code"
+}
+trap finish EXIT
+trap 'exit 1' HUP INT TERM
+
+if [ "$mode" = start ]; then
+	/usr/sbin/cudy-wifi-boot start 3>&-
+	[ -f "$state/ready" ]
+	exit 0
+fi
+
+stage_ap() {
+	local security=$1 ssid key key_line hidden isolate limit
+	[ -f "$conf" ] && [ ! -L "$conf" ] || return 1
+	ssid=$(option ssid2)
+	key=$(wifi_security_key "$security" "$band") || return 1
+	key_line=$(wifi_security_config "$security" "$key") || return 1
+	hidden=$(option hidden)
+	isolate=$(option isolate)
+	limit=$(option max_clients)
+	case "$ssid" in ''|*[!0-9a-f]*) return 1 ;; esac
+	[ "${#ssid}" -le 64 ] && [ "$(( ${#ssid} % 2 ))" -eq 0 ] || return 1
+	case "$hidden:$isolate" in [01]:[01]) ;; *) return 1 ;; esac
+	case "$limit" in 0|[1-9]|[1-9][0-9]|[12][0-9][0-9]) ;; *) return 1 ;; esac
+	[ "$limit" -le 256 ] || return 1
+	cp "$conf" "$work/$band.original"
+	wl66ctl "$dev" ssid > "$work/$band.ssid"
+	wl66ctl "$dev" getint closednet > "$work/$band.hidden"
+	wl66ctl "$dev" getint ap_isolate > "$work/$band.isolate"
+	awk '!/^(ssid2|wpa_psk|wpa_passphrase|ignore_broadcast_ssid|ap_isolate|max_num_sta)=/' "$conf" > "$work/$band.next"
+	printf 'ssid2=%s\nignore_broadcast_ssid=%s\nap_isolate=%s\n' \
+		"$ssid" "$hidden" "$isolate" >> "$work/$band.next"
+	printf '%s\n' "$key_line" | sed -n '/^wpa_psk=/p; /^wpa_passphrase=/p' >> "$work/$band.next"
+	if [ "$limit" -gt 0 ]; then printf 'max_num_sta=%s\n' "$limit" >> "$work/$band.next"; fi
+}
+
+pair_spec() {
+	pair_width=$1
+	case "$band:$pair_width" in
+	2g:20)
+		pair_mask=0x1
+		pair_request=$pair_channel_2g
+		pair_readback=$(printf '2g%s (0x%04x)' "$pair_request" "$((0x1000 + pair_request))")
+		pair_freq=$((2407 + 5 * pair_request))
+		;;
+	5g:40) pair_mask=0x3; pair_request=36/40l; pair_readback='5g36/40l (0xd826)'; pair_freq=5180 ;;
+	5g:80) pair_mask=0x7; pair_request=36/80; pair_readback='5g36/80 (0xe02a)'; pair_freq=5180 ;;
+	5g:160) pair_mask=0xf; pair_request=36/160; pair_readback='5g36/160 (0xe832)'; pair_freq=5180 ;;
+	*) return 1 ;;
+	esac
+}
+
+pair_driver_matches() {
+	[ "$(wl66ctl "$dev" bw_cap "$band")" = "$pair_mask" ] &&
+		[ "$(wl66ctl "$dev" chanspec)" = "$pair_readback" ]
+}
+
+pair_radio_running() {
+	ap_enabled && [ "$(wl66ctl "$dev" bss)" = up ] && pair_driver_matches &&
+		iw dev "$dev" info | grep -Fq "($pair_freq MHz), width: $pair_width MHz,"
+}
+
+pair_running() {
+	[ -e "/sys/class/net/br-lan/brif/$dev" ] && pair_radio_running
+}
+
+pair_restore_running() {
+	pair_spec "$1" && pair_radio_running || return 1
+	if [ ! -e "/sys/class/net/br-lan/brif/$dev" ]; then
+		[ ! -e "/sys/class/net/$dev/master" ] && ip link set dev "$dev" master br-lan || return 1
+	fi
+	pair_running
+}
+
+pair_down() {
+	local radio=$1 flags
+	flags=$(cat "/sys/class/net/$radio/flags") || return 1
+	[ "$((flags & 1))" -eq 0 ] && [ "$(wl66ctl "$radio" isup)" = 0 ] &&
+		[ "$(wl66ctl "$radio" bss)" = down ]
+}
+
+pair_channels_allowed() {
+	local phy
+	iw reg get | awk -v country="$country" -v width="$to_width" '
+		$1 == "global" { global = 1; next }
+		$1 ~ /^phy#/ { global = 0 }
+		global && $1 == "country" { ok = substr($2, 1, 2) == country }
+		global && ok && width == 160 && /^[ \t]*\([0-9.]+[ \t]*-/ {
+			line = $0
+			sub(/^[ \t]*\(/, "", line)
+			split(line, fields, /[-@)]/)
+			if (fields[1]+0 <= 5170 && fields[2]+0 >= 5330 && fields[3]+0 >= 160 &&
+			    toupper($0) !~ /DFS|RADAR|NO-IR|PASSIVE|NO-160MHZ|NO-INDOOR|NO-OFDM/) allowed = 1
+		}
+		END { exit !(ok && (width != 160 || allowed)) }' || return 1
+	phy=$(iw dev wl0 info | awk '$1 == "wiphy" && $2 ~ /^[0-9]+$/ { print $2; exit }')
+	[ -n "$phy" ] || return 1
+	iw phy "phy$phy" info | awk -v width="$to_width" '
+		BEGIN { high = width == 160 ? 5320 : 5240 }
+		$1 == "*" && $3 == "MHz" && $0 !~ /disabled|no IR|radar detection/ {
+			if (width == 40 && $2 == 5180 && !index($0, "no HT40+")) primary=1
+			if (width == 40 && $2 == 5200) secondary=1
+			if (width > 40 && $2 >= 5180 && $2 <= high && ($2 - 5180) % 20 == 0 && !index($0, "no " width "MHz"))
+				allowed[$2+0]=1
+		}
+		END {
+			if (width == 40) exit !(primary && secondary)
+			for (freq = 5180; freq <= high; freq += 20)
+				if (!allowed[freq]) exit 1
+		}'
+}
+
+pair_stop() {
+	select_band "$1"
+	local pid attempt
+	pid=$(cat "/tmp/cudy-ap-$band.pid") || return 1
+	case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+	tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq "$conf" || return 1
+	logger -t cudy-wifi-apply "Stopping $dev for channel width change"
+	ip link set dev "$dev" nomaster && ctrl disable | grep -Fxq OK &&
+		ctrl status | grep -Fxq state=DISABLED && kill -TERM "$pid" || return 1
+	for attempt in 1 2 3 4 5; do
+		if [ ! -S "/tmp/cudy-ap-$band/$dev" ] && [ ! -e "/tmp/cudy-ap-$band.pid" ] && ! kill -0 "$pid" 2>/dev/null; then
+			break
+		fi
+		sleep 1
+	done
+	[ ! -S "/tmp/cudy-ap-$band/$dev" ] && [ ! -e "/tmp/cudy-ap-$band.pid" ] && ! kill -0 "$pid" 2>/dev/null || return 1
+	if ! pair_down "$dev"; then ip link set dev "$dev" down || return 1; fi
+	pair_down "$dev"
+}
+
+pair_start() {
+	select_band "$1"
+	pair_spec "$2" || return 1
+	local actual_country power status previous= limit=30
+	pair_down "$dev" && [ ! -S "/tmp/cudy-ap-$band/$dev" ] && [ ! -e "/tmp/cudy-ap-$band.pid" ] || return 1
+	if [ "$band" = 2g ]; then pair_down wl0 || return 1; fi
+	actual_country=$(wl66ctl "$dev" country) || return 1
+	case "$actual_country" in "country=$country "*) ;; *) return 1 ;; esac
+	if ! pair_driver_matches; then
+		wl66ctl "$dev" bw_cap "$band" "$pair_mask" && wl66ctl "$dev" chanspec "$pair_request" &&
+			pair_driver_matches || return 1
+	fi
+	power=$(cat "$state/power_$band") || return 1
+	case "$power" in [1-9]|1[0-9]|20) ;; *) return 1 ;; esac
+	logger -t cudy-wifi-apply "Starting $dev at $pair_width MHz"
+	# Keep the profile lock in this apply worker only.
+	hostapd -s -B -P "/tmp/cudy-ap-$band.pid" "$conf" 3>&- || return 1
+	[ "$pair_width" != 160 ] || limit=100
+	while [ "$limit" -gt 0 ]; do
+		status=$(ctrl status 2>/dev/null | sed -n 's/^state=//p')
+		if [ "$status:$previous" = ENABLED:ENABLED ]; then
+			ap_enabled && iw dev "$dev" set txpower fixed "$((power * 100))" &&
+				ip link set dev "$dev" master br-lan && pair_running
+			return $?
+		fi
+		previous=$status
+		sleep 1
+		limit=$((limit - 1))
+	done
+	return 1
+}
+
+restore_width_switch() {
+	select_band 5g
+	if pair_restore_running "$from_width"; then
+		select_band 2g
+		pair_restore_running 20
+		return $?
+	fi
+	# Retry only from a confirmed down 5 GHz radio with no hostapd process.
+	pair_down wl0 && [ ! -e /tmp/cudy-ap-5g.pid ] && [ ! -S /tmp/cudy-ap-5g/wl0 ] || return 1
+	select_band 2g
+	pair_restore_running 20 || pair_start 2g 20 || return 1
+	mv -f "$work/pair.original" /tmp/cudy-ap-5g.conf && pair_start 5g "$from_width"
+}
+
+apply_width_switch() {
+	[ "$reload_mask:$power_mask" = 0:0 ] || return 1
+	[ "$(sha256sum /etc/config/cudy_wifi_boot | cut -d ' ' -f 1)" = "$revision" ] || return 1
+	country=$(uci -q get cudy_wifi_boot.main.country) || return 1
+	case "$country" in [A-Z][A-Z]) ;; *) return 1 ;; esac
+	pair_channels_allowed || return 1
+	select_band 2g
+	[ "$(option ap_mode)" = auto ] && [ "$(option width)" = 20 ] || return 1
+	pair_channel_2g=$(option channel) || return 1
+	case "$pair_channel_2g" in [1-9]|1[0-3]) ;; *) return 1 ;; esac
+	grep -Fxq "channel=$pair_channel_2g" "$conf" || return 1
+	grep -Fxq '# cudy_ap_mode=auto' "$conf" && grep -Fxq "country_code=$country" "$conf" || return 1
+	pair_spec 20 && pair_running || return 1
+	select_band 5g
+	[ "$(option ap_mode)" = auto ] && [ "$(option channel)" = 36 ] || return 1
+	[ "$(option wide_width || option width)" = "$to_width" ] && [ "$(cat "$state/width_5g")" = "$from_width" ] || return 1
+	grep -Fxq '# cudy_ap_mode=auto' "$conf" && grep -Fxq "country_code=$country" "$conf" || return 1
+	pair_spec "$from_width" && pair_running || return 1
+	[ -f "$conf" ] && [ ! -L "$conf" ] || return 1
+	cp "$conf" "$work/pair.original" || return 1
+	awk '
+		/^ieee80211n=/ { print "ieee80211n=0"; n++; next }
+		/^(ht_capab|ieee80211(ac|ax|be)|vht_[^=]+|he_[^=]+|eht_[^=]+)=/ { next }
+		{ print }
+		END { if (n != 1) exit 1 }
+	' "$conf" > "$work/pair.next" || return 1
+
+	width_started=1
+	pair_stop 5g && pair_stop 2g && pair_down wl0 && pair_down wl1 || return 1
+	sleep 2
+	pair_start 2g 20 && pair_down wl0 && mv -f "$work/pair.next" /tmp/cudy-ap-5g.conf &&
+		pair_start 5g "$to_width" || return 1
+	sleep 3
+	select_band 2g
+	pair_spec 20 && pair_running || return 1
+	select_band 5g
+	pair_spec "$to_width" && pair_running || return 1
+	printf '%s\n' "$to_width" > "$work/width_5g" && mv -f "$work/width_5g" "$state/width_5g" || return 1
+	rm -f "$state/fallback_5g" || true
+}
+
+if [ "$from_width" != 0 ]; then
+	apply_width_switch
+	exit 0
+fi
+
+for radio in 5g 2g; do
+	select_band "$radio"
+	enabled
+	grep -Fxq "country_code=$(uci -q get cudy_wifi_boot.main.country)" "$conf"
+	security=$(option security || echo wpa2)
+	case "$security" in
+	open) wpa=0 ;;
+	wpa) wpa=1; grep -Fxq 'wpa_key_mgmt=WPA-PSK' "$conf" ;;
+	wpa2) wpa=2; grep -Fxq 'wpa_key_mgmt=WPA-PSK' "$conf" ;;
+	wpa3) wpa=2; grep -Fxq 'wpa_key_mgmt=SAE' "$conf" && grep -Fxq 'ieee80211w=2' "$conf" || exit 1 ;;
+	wpa2wpa3)
+		wpa=2
+		grep -Fxq 'wpa_key_mgmt=WPA-PSK SAE' "$conf" &&
+			grep -Fxq 'ieee80211w=1' "$conf" &&
+			grep -Fxq 'sae_require_mfp=1' "$conf" || exit 1
+		;;
+	*) exit 1 ;;
+	esac
+	grep -Fxq "wpa=$wpa" "$conf"
+	channel=$band$(option channel)
+	chanspec=$(wl66ctl "$dev" chanspec)
+	width=$(option width)
+	if [ "$band" = 5g ]; then
+		width=$(option wide_width || printf '%s\n' "$width")
+	fi
+	case "$width:${chanspec%% *}" in
+	20:"$channel"|40:"$channel"/40[lu]|80:"$channel"/80|160:"$channel"/160) ;;
+	*) exit 1 ;;
+	esac
+	printf '%s\n' "$chanspec" > "$work/$band.channel"
+	if [ "$((reload_mask & bit))" -ne 0 ]; then stage_ap "$security"; fi
+	if [ "$((power_mask & bit))" -ne 0 ]; then
+		power_quarters > "$work/$band.power"
+		if [ -f "$state/power_$band" ]; then cp "$state/power_$band" "$work/$band.power-profile"; fi
+	fi
+done
+
+for radio in 5g 2g; do
+	select_band "$radio"
+	if [ "$((reload_mask & bit))" -ne 0 ]; then
+		: > "$work/$band.config-touched"
+		mv -f "$work/$band.next" "$conf"
+		reload_ap
+		private_setting closednet "$(option hidden)"
+		private_setting ap_isolate "$(option isolate)"
+		# Compare bytes so non-ASCII SSIDs and spaces survive the readback.
+		ssid=$(wl66ctl "$dev" ssid)
+		[ "$(printf '%s' "$ssid" | hexdump -v -e '1/1 "%02x"')" = "$(option ssid2)" ]
+	fi
+	if [ "$((power_mask & bit))" -ne 0 ]; then
+		power=$(option tx_power)
+		case "$power" in [1-9]|1[0-9]|20) ;; *) exit 1 ;; esac
+		: > "$work/$band.power-touched"
+		set_power "$((power * 4))"
+		printf '%s\n' "$power" > "$work/$band.power-new"
+		mv -f "$work/$band.power-new" "$state/power_$band"
+	fi
+done
+
+for radio in 5g 2g; do
+	select_band "$radio"
+	enabled
+	[ "$(wl66ctl "$dev" chanspec)" = "$(cat "$work/$band.channel")" ]
+done

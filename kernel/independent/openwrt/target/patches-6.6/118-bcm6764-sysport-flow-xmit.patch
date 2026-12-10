@@ -1,0 +1,138 @@
+--- a/include/linux/netdevice.h
++++ b/include/linux/netdevice.h
+@@ -1669,6 +1669,12 @@
+ 	int			(*ndo_hwtstamp_set)(struct net_device *dev,
+ 						    struct kernel_hwtstamp_config *kernel_config,
+ 						    struct netlink_ext_ack *extack);
++	/* True transfers skb ownership. False leaves the skb untouched. */
++	bool			(*ndo_flow_xmit_ipv4)(struct sk_buff *skb,
++						     struct net_device *dev,
++						     const u8 *daddr);
+ };
+ 
++#define NETDEV_HAS_FLOW_XMIT_IPV4 1
++
+ /**
+--- a/net/netfilter/nf_flow_table_ip.c
++++ b/net/netfilter/nf_flow_table_ip.c
+@@ -8,6 +8,7 @@
+ #include <linux/ipv6.h>
+ #include <linux/netdevice.h>
+ #include <linux/if_ether.h>
++#include <net/arp.h>
+ #include <net/gso.h>
+ #include <net/ip.h>
+ #include <net/ipv6.h>
+@@ -363,6 +364,58 @@
+ 	return flow_offload_lookup(flow_table, &tuple);
+ }
+ 
++/* The flowtable has validated the route and transport state. Leave ordinary
++ * neighbour resolution and all unsupported traffic on its normal path.
++ */
++static bool nf_flow_try_xmit_ipv4(const struct nf_flowtable_ctx *ctx,
++				 const struct flow_offload_tuple *tuple,
++				 const struct flow_offload *flow,
++				 struct sk_buff *skb)
++{
++	const struct net_device_ops *ops;
++	struct neighbour *neigh;
++	struct net_device *out;
++	struct rtable *rt;
++	u8 daddr[ETH_ALEN];
++	__be32 nexthop;
++
++	if (tuple->dir != FLOW_OFFLOAD_DIR_ORIGINAL ||
++	    tuple->xmit_type != FLOW_OFFLOAD_XMIT_NEIGH ||
++	    ctx->offset || tuple->encap_num || skb_vlan_tag_present(skb) ||
++	    ip_hdr(skb)->protocol != IPPROTO_TCP ||
++	    !test_bit(IPS_ASSURED_BIT, &flow->ct->status) ||
++	    test_bit(NF_FLOW_SNAT, &flow->flags) ||
++	    test_bit(NF_FLOW_DNAT, &flow->flags))
++		return false;
++
++	rt = (struct rtable *)tuple->dst_cache;
++	out = rt->dst.dev;
++	ops = out->netdev_ops;
++	if (!ops || !ops->ndo_flow_xmit_ipv4 || out->addr_len != ETH_ALEN)
++		return false;
++#ifdef CONFIG_NET_XGRESS
++	if (rcu_access_pointer(out->tcx_egress))
++		return false;
++#endif
++#ifdef CONFIG_NETFILTER_EGRESS
++	if (rcu_access_pointer(out->nf_hooks_egress))
++		return false;
++#endif
++
++	nexthop = rt_nexthop(rt, flow->tuplehash[FLOW_OFFLOAD_DIR_REPLY].tuple.src_v4.s_addr);
++	neigh = neigh_lookup(&arp_tbl, &nexthop, out);
++	if (!neigh)
++		return false;
++	if (!(READ_ONCE(neigh->nud_state) & NUD_CONNECTED)) {
++		neigh_release(neigh);
++		return false;
++	}
++	neigh_ha_snapshot((char *)daddr, neigh, out);
++	neigh_release(neigh);
++
++	return ops->ndo_flow_xmit_ipv4(skb, out, daddr);
++}
++
+ static int nf_flow_offload_forward(struct nf_flowtable_ctx *ctx,
+ 				   struct nf_flowtable *flow_table,
+ 				   struct flow_offload_tuple_rhash *tuplehash,
+@@ -370,8 +423,9 @@
+ {
+ 	enum flow_offload_tuple_dir dir;
+ 	struct flow_offload *flow;
+-	unsigned int thoff, mtu;
++	unsigned int thoff, mtu, len;
+ 	struct iphdr *iph;
++	bool consumed;
+ 
+ 	dir = tuplehash->tuple.dir;
+ 	flow = container_of(tuplehash, struct flow_offload, tuplehash[dir]);
+@@ -395,19 +449,22 @@
+ 
+ 	flow_offload_refresh(flow_table, flow, false);
+ 
+-	nf_flow_encap_pop(skb, tuplehash);
+-	thoff -= ctx->offset;
+-
+-	iph = ip_hdr(skb);
+-	nf_flow_nat_ip(flow, skb, thoff, dir, iph);
+-
+-	ip_decrease_ttl(iph);
++	len = skb->len;
+-	skb_clear_tstamp(skb);
++	consumed = nf_flow_try_xmit_ipv4(ctx, &tuplehash->tuple, flow, skb);
++	if (!consumed) {
++		nf_flow_encap_pop(skb, tuplehash);
++		thoff -= ctx->offset;
++		iph = ip_hdr(skb);
++		nf_flow_nat_ip(flow, skb, thoff, dir, iph);
++		ip_decrease_ttl(iph);
++		skb_clear_tstamp(skb);
++		len = skb->len;
++	}
+ 
+ 	if (flow_table->flags & NF_FLOWTABLE_COUNTER)
+-		nf_ct_acct_update(flow->ct, tuplehash->tuple.dir, skb->len);
+-
+-	return 1;
++		nf_ct_acct_update(flow->ct, tuplehash->tuple.dir, len);
++
++	return consumed ? 2 : 1;
+ }
+ 
+ unsigned int
+@@ -435,6 +492,8 @@
+ 		return NF_DROP;
+ 	else if (ret == 0)
+ 		return NF_ACCEPT;
++	else if (ret == 2)
++		return NF_STOLEN;
+ 
+ 	if (unlikely(tuplehash->tuple.xmit_type == FLOW_OFFLOAD_XMIT_XFRM)) {
+ 		rt = (struct rtable *)tuplehash->tuple.dst_cache;

@@ -1,0 +1,12 @@
+{
+  "openwrt": {
+    "version": "25.12.6",
+    "repository": "https://github.com/openwrt/openwrt.git",
+    "tag": "v25.12.6",
+    "commit": "64900e756efa667774214f9c6b17c113222e01f7"
+  },
+  "linux": {
+    "version": "6.12.112",
+    "sha256": "164dc9d1f6c93c61a15e1f071c48379b467f2b17c469cce7223471968208ed03"
+  }
+}

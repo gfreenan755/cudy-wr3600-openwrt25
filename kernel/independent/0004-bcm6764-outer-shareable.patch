@@ -1,0 +1,57 @@
+--- a/arch/arm/mach-bcm/Kconfig
++++ b/arch/arm/mach-bcm/Kconfig
+@@ -234,6 +234,15 @@
+ 	  This selects a board-specific kernel load offset of 0x108000.
+ 	  DMA and proprietary Wi-Fi compatibility require hardware testing.
+ 
++config BCM6764_OUTER_SHAREABLE
++	bool "BCM6764 outer-shareable CPU/UBUS memory attributes"
++	depends on MACH_CUDY_WR3600 && !ARM_LPAE
++	default y
++	help
++	  Use the outer-shareable page-table walk and normal-memory attributes
++	  from Cudy's GPL BCM_GLB_COHERENCY implementation. The coherent radio
++	  DMA path requires these attributes as well as the early CCB enable.
++
+ config ARCH_BCMBCA_CORTEXA9
+ 	bool "Cortex-A9 SoCS"
+ 	select ARM_ERRATA_754322
+--- a/arch/arm/mm/proc-v7-2level.S
++++ b/arch/arm/mm/proc-v7-2level.S
+@@ -16,12 +16,19 @@
+ #define TTB_IRGN_WT	((1 << 0) | (0 << 6))
+ #define TTB_IRGN_WB	((1 << 0) | (1 << 6))
+ 
++#ifdef CONFIG_BCM6764_OUTER_SHAREABLE
++/* Cudy GPL BCM_GLB_COHERENCY: CPU and UBUS masters share the outer domain. */
++#define TTB_FLAGS_UP	TTB_IRGN_WB|TTB_S|TTB_RGN_OC_WB
++#define PMD_FLAGS_UP	PMD_SECT_WB|PMD_SECT_S
++#define TTB_FLAGS_SMP	TTB_IRGN_WBWA|TTB_S|TTB_RGN_OC_WBWA
++#else
+ /* PTWs cacheable, inner WB not shareable, outer WB not shareable */
+ #define TTB_FLAGS_UP	TTB_IRGN_WB|TTB_RGN_OC_WB
+ #define PMD_FLAGS_UP	PMD_SECT_WB
+ 
+ /* PTWs cacheable, inner WBWA shareable, outer WBWA not shareable */
+ #define TTB_FLAGS_SMP	TTB_IRGN_WBWA|TTB_S|TTB_NOS|TTB_RGN_OC_WBWA
++#endif
+ #define PMD_FLAGS_SMP	PMD_SECT_WBWA|PMD_SECT_S
+ 
+ .arch armv7-a
+@@ -136,8 +143,16 @@
+ 	 *   NS1 = PRRR[19] = 1		- normal shareable property
+ 	 *   NOS = PRRR[24+n] = 1	- not outer shareable
+ 	 */
++#ifdef CONFIG_BCM6764_OUTER_SHAREABLE
++/* Cudy GPL arch/arm/mm/proc-v7-2level.S, BCM_GLB_COHERENCY branch.
++ * NOS=0: outer-shareable. Outer normal regions use write-back/write-allocate.
++ */
++.equ	PRRR,	0x000a81a8
++.equ	NMRR,	0x555540e0
++#else
+ .equ	PRRR,	0xff0a81a8
+ .equ	NMRR,	0x40e040e0
++#endif
+ 
+ 	/*
+ 	 * Macro for setting up the TTBRx and TTBCR registers.

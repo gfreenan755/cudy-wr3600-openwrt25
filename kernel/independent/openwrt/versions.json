@@ -1,0 +1,28 @@
+{
+  "openwrt": {
+    "version": "24.10.8",
+    "repository": "https://github.com/openwrt/openwrt.git",
+    "tag": "v24.10.8",
+    "tag_object": "d3f7bf9cd2cfda083a81923893b673e45a285bcd",
+    "commit": "0b795ce79e23b553aa184080c390f9ce92a2b6d4"
+  },
+  "linux": {
+    "version": "6.6.144",
+    "archive": "linux-6.6.144.tar.xz",
+    "sha256": "ec19b8307b495078cdc03749e63cb3802ac23cf6122c82eb9719feeb4557ecc3"
+  },
+  "feeds_reference": "https://downloads.openwrt.org/releases/24.10.8/targets/armsr/armv7/feeds.buildinfo",
+  "feeds_file": "feeds.conf",
+  "packages_file": "packages.config",
+  "applications": {
+    "zapret_manager": {
+      "version": "5.105",
+      "repository": "https://github.com/StressOzz/Zapret-Manager",
+      "commit": "fba92711b994808cb8bbe6bccae9bca285bbabe9",
+      "source_epoch": 1796574630,
+      "archive_sha256": "ec4a4649f7e3218a5f4d9aef95fa50797a574f9804399a30e8668aa2a1be094b",
+      "installer_sha256": "c8b5afb5305fc94f2b567ee41a63d4fd1546ea508706f4c63c6148ebbfe68ca5",
+      "package": "luci-app-zapret-manager"
+    }
+  }
+}

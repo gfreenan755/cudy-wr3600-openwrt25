@@ -1,0 +1,8 @@
+{
+  "admin/network/cudy_wifi_settings": {
+    "title": "Wi-Fi",
+    "order": 17,
+    "action": { "type": "view", "path": "network/cudy_wifi_settings_v8" },
+    "depends": { "acl": ["luci-cudy-wifi-settings"] }
+  }
+}

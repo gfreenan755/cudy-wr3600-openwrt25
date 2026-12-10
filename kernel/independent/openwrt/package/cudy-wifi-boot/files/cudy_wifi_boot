@@ -1,0 +1,6 @@
+config boot 'main'
+	option enabled '0'
+	option country 'RU'
+	option width_2g '20'
+	option width_5g '40'
+	option wide_width_5g '80'

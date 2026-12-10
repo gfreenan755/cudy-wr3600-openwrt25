@@ -1,0 +1,13 @@
+#!/bin/sh
+
+[ "$INTERFACE" = wan ] || exit 0
+case "$ACTION" in ifup|ifdown|ifupdate) ;; *) exit 0 ;; esac
+led=/sys/class/leds/oem:green:internet
+[ -w "$led/brightness" ] && grep -q '\[none\]' "$led/trigger" || exit 0
+
+. /lib/functions/network.sh
+if network_is_up wan; then
+	cat "$led/max_brightness" > "$led/brightness"
+else
+	echo 0 > "$led/brightness"
+fi

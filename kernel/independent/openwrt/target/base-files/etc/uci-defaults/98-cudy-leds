@@ -1,0 +1,21 @@
+#!/bin/sh
+
+[ -d /sys/class/leds/oem:green:wan ] || exit 1
+
+add_netdev_led() {
+	local id="$1" name="$2" sysfs="$3" device="$4"
+	uci -q get "system.$id" >/dev/null && return 0
+	uci -q batch <<EOF
+set system.$id='led'
+set system.$id.name='$name'
+set system.$id.sysfs='$sysfs'
+set system.$id.trigger='netdev'
+set system.$id.dev='$device'
+set system.$id.mode='link tx rx'
+EOF
+}
+
+add_netdev_led cudy_wan 'WAN' 'oem:green:wan' eth0 || exit 1
+add_netdev_led cudy_wifi_2g 'Wi-Fi 2.4 GHz' 'oem:green:wifi' wl1 || exit 1
+add_netdev_led cudy_wifi_5g 'Wi-Fi 5 GHz' 'oem:green:wifi5g' wl0 || exit 1
+uci commit system

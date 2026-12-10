@@ -1,0 +1,50 @@
+Subject: [PATCH] fstools: isolate WR3600 private overlay from shared stock data
+
+Enabled only by this target's CUDY_WR3600_PRIVATE_OVERLAY compile flag.
+All rootfs_data lookups, including reset paths, use owrt_data instead.
+An absent private volume must explicitly select a temporary RAM overlay:
+upstream volume_identify(NULL) returns -1, outside the normal FS_NONE case.
+
+--- a/libfstools/volume.c
++++ b/libfstools/volume.c
+@@ -13,6 +13,7 @@
+ 
+ #include <sys/mount.h>
+ #include <stdio.h>
++#include <string.h>
+ #include <stdlib.h>
+ 
+ #include "libfstools.h"
+@@ -40,6 +41,16 @@
+ 	struct volume *v;
+ 	struct driver *d;
+ 
++#ifdef CUDY_WR3600_PRIVATE_OVERLAY
++	/* The WR3600 factory overlay is shared by both stock slots. Never
++	 * discover or reset it through our normal rootfs_data operations.
++	 * No private volume means no match (normal tmpfs fallback), never
++	 * a fallback search for the factory name.
++	 */
++	if (!strcmp(name, "rootfs_data"))
++		name = "owrt_data";
++#endif
++
+ 	list_for_each_entry(d, &drivers, list) {
+ 		if (d->find) {
+ 			v = d->find(name);
+--- a/mount_root.c
++++ b/mount_root.c
+@@ -61,6 +61,13 @@
+ 		return 0;
+ 	}
+ 
++#ifdef CUDY_WR3600_PRIVATE_OVERLAY
++	if (!data) {
++		ULOG_WARN("private owrt_data absent, using tmpfs overlay\n");
++		return ramoverlay();
++	}
++#endif
++
+ 	/* There isn't extroot, so just try to mount "rootfs_data" */
+ 	volume_init(data);
+ 	switch (volume_identify(data)) {

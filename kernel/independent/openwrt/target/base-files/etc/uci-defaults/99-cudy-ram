@@ -1,0 +1,30 @@
+#!/bin/sh
+uci -q get 'network.@globals[0]' >/dev/null ||
+	uci -q set 'network.globals=globals'
+uci -q get 'network.@globals[0].packet_steering' >/dev/null ||
+	uci -q set 'network.@globals[0].packet_steering=2'
+
+uci -q batch <<'EOF'
+set network.lan.ipaddr='192.168.11.1'
+set network.lan.netmask='255.255.255.0'
+set network.wan.auto='0'
+set network.wan6.auto='0'
+set dhcp.lan.dhcpv4='server'
+add_list dhcp.lan.dhcp_option='3'
+add_list dhcp.lan.dhcp_option='6'
+set dhcp.lan.ra='disabled'
+set dhcp.lan.dhcpv6='disabled'
+set dhcp.lan.ndp='disabled'
+set dropbear.@dropbear[0].Port='2222'
+set dropbear.@dropbear[0].PasswordAuth='off'
+set dropbear.@dropbear[0].RootPasswordAuth='off'
+commit network
+commit dhcp
+commit dropbear
+EOF
+# This independent target has no official binary kernel feed. Matching kmods
+# are collected beside the RAM image; keep the official userspace feeds.
+if [ -f /etc/opkg/distfeeds.conf ]; then
+	sed -i '\|^src/gz .*/targets/bcm6764/generic/|s/^/# RAM target: /' /etc/opkg/distfeeds.conf
+fi
+exit 0

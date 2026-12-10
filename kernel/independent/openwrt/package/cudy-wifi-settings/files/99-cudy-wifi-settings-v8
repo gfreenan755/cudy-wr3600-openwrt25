@@ -1,0 +1,41 @@
+#!/bin/sh
+# Replace exact Wi-Fi settings files from earlier WR3600 packages.
+# Those files shadow ROM on upgrades because owrt_data persists across slots.
+case "$(cat /etc/cudy-storage-mode 2>/dev/null)" in
+private-overlay|private-overlay-candidate) ;;
+*) exit 0 ;;
+esac
+
+while read -r sha path; do
+	rom="/rom$path"
+	[ -f "$rom" ] && [ -f "$path" ] && [ ! -L "$path" ] || continue
+	cmp -s "$rom" "$path" && continue
+	printf '%s  %s\n' "$sha" "$path" | sha256sum -c - >/dev/null 2>&1 || continue
+	tmp=$(mktemp "$path.cudy-XXXXXX") || exit 1
+	if ! cp -p "$rom" "$tmp" || ! mv -f "$tmp" "$path"; then
+		rm -f "$tmp"
+		exit 1
+	fi
+done <<'LEGACY'
+ff8ad3603c534ad6823823b14b9073003f7f78991462b8e02e990256b8240977 /usr/sbin/cudy-wifi-boot
+48134173169a695ae89a24936b4a7e48ae69e7cb7f73e9dbd4591fea164d709d /usr/sbin/cudy-wifi-boot
+5a7c54e4a1a880cb41b85e7f8c3efd6494e7f42c91895cc07ecdc516cdd29b69 /usr/sbin/cudy-wifi-boot
+a48b4869ff2ec89c4aca4422df0f264833f2533fcfbb66416f7c155fb112a864 /usr/sbin/cudy-wifi-stage
+436c8fda1f88c26fd22c855e6ea69ca3de68d8c68af6da2e192132d20e5e35c0 /usr/sbin/cudy-wifi-stage
+f84374fbbd13ff5aa7a0380dba1237922a4414c708e15f806e4d946094102ba8 /usr/libexec/rpcd/cudy-wifi-settings
+547d0c90973f4fd58bbf9d8099596c8733992deb26e0edec1bc3eaae2dc83bc9 /usr/libexec/rpcd/cudy-wifi-settings
+5d1734d4ad2d56655fb517efd8a0e883777f650e53794ff83466d06d268e9714 /usr/libexec/cudy-wifi-apply
+78ea28fe992379c27fc4e02df8a92c97928e0d029dfb27937627ccfa1aae1fe7 /usr/libexec/cudy-wifi-apply
+07f13ec7cf8ec0916f863bb49ef9ae4b77198b81441d3c00f9247660296abd9d /usr/share/luci/menu.d/cudy-wifi-settings.json
+f886a4790ecde47a61c40d2dab92402a3dba2173ffcc77f7e2147da43866fcb0 /usr/sbin/cudy-wifi-boot
+0c00ea97220338bbf6ccaf0cc7e55ceabf43670e1ab50e6faeb195ce021ff3c3 /usr/libexec/rpcd/cudy-wifi-settings
+ae63c4e316557f14f543f5486c264dd770e9c3554f29edc5b0bd3d0ffd94d9bd /usr/libexec/rpcd/cudy-wifi-settings
+fcd11b8c9b4f0bce561ebfcd0f87273b020f908bacb6cad0a53b9efc0b2e1da0 /usr/libexec/rpcd/cudy-wifi-settings
+5c3b0c5124b4695ec79cb07ee2dcf3aba8c197b3f3116e7a618ba7dace3ed2f5 /usr/share/luci/menu.d/cudy-wifi-settings.json
+87604b2d351ac0c9332ea1dde78461af71a0d4b86e623b873ad5e5e94a854ece /usr/share/luci/menu.d/cudy-wifi-settings.json
+bca3c6f684bdd2196e643dfff931fb907ccc44bf9234bf73fe435ec0d9feed6b /usr/share/luci/menu.d/cudy-wifi-settings.json
+b622dd89fcc9e7e46ff229ec3977d86c6e234466e94e35b9182599ef03222e92 /usr/share/luci/menu.d/cudy-wifi-settings.json
+5e31697ef7ba52efc59c014e8d27f27e92de37189f6396f0aba24b09151a29a3 /usr/share/rpcd/acl.d/cudy-wifi-settings.json
+530215fe3f56038499d9a75084320b7f339e19f562fcaa80989763bd573efe38 /usr/share/rpcd/acl.d/cudy-wifi-settings.json
+93d15862f8914802e976d591edf6e997d9b7fcd93b145789c24bda4b1387d672 /usr/share/rpcd/acl.d/cudy-wifi-settings.json
+LEGACY

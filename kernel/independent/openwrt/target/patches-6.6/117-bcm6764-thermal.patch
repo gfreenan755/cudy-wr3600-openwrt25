@@ -1,0 +1,22 @@
+--- a/drivers/thermal/broadcom/Kconfig
++++ b/drivers/thermal/broadcom/Kconfig
+@@ -1,4 +1,11 @@
+ # SPDX-License-Identifier: GPL-2.0-only
++config BCM6764_THERMAL
++	tristate "Broadcom BCM6764 CPU temperature sensor"
++	depends on MACH_CUDY_WR3600 && HAS_IOMEM
++	help
++	  Read the internal CPU temperature sensor on the Broadcom BCM6764
++	  without registering thermal trips or cooling devices.
++
+ config BCM2711_THERMAL
+ 	tristate "Broadcom AVS RO thermal sensor driver"
+ 	depends on ARCH_BCM2835 || COMPILE_TEST
+--- a/drivers/thermal/broadcom/Makefile
++++ b/drivers/thermal/broadcom/Makefile
+@@ -1,4 +1,5 @@
+ # SPDX-License-Identifier: GPL-2.0-only
++obj-$(CONFIG_BCM6764_THERMAL)		+= bcm6764_thermal.o
+ obj-$(CONFIG_BCM2711_THERMAL)		+= bcm2711_thermal.o
+ obj-$(CONFIG_BCM2835_THERMAL)		+= bcm2835_thermal.o
+ obj-$(CONFIG_BRCMSTB_THERMAL)		+= brcmstb_thermal.o

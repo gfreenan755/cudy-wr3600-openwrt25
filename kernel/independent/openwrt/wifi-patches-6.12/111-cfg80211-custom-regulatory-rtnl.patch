@@ -1,0 +1,101 @@
+--- a/net/wireless/reg.c
++++ b/net/wireless/reg.c
+@@ -2623,43 +2623,57 @@
+ 				      MHZ_TO_KHZ(20));
+ }
+ 
+-/* Used by drivers prior to wiphy registration */
+-void wiphy_apply_custom_regulatory(struct wiphy *wiphy,
+-				   const struct ieee80211_regdomain *regd)
++/* Used by drivers prior to wiphy registration. The compatibility adapter
++ * also applies copied post-registration updates on its own worker, outside
++ * vendor locks. Serialize every channel/rule change, not only regd install.
++ */
++static void __wiphy_apply_custom_regulatory(struct wiphy *wiphy,
++			const struct ieee80211_regdomain *regd, bool rtnl_held)
+ {
+ 	const struct ieee80211_regdomain *new_regd, *tmp;
+ 	enum nl80211_band band;
+ 	unsigned int bands_set = 0;
+ 
++	new_regd = reg_copy_regd(regd);
++	if (IS_ERR(new_regd))
++		return;
++	if (!rtnl_held)
++		rtnl_lock();
++	wiphy_lock(wiphy);
++
+ 	WARN(!(wiphy->regulatory_flags & REGULATORY_CUSTOM_REG),
+ 	     "wiphy should have REGULATORY_CUSTOM_REG\n");
+ 	wiphy->regulatory_flags |= REGULATORY_CUSTOM_REG;
+-
+ 	for (band = 0; band < NUM_NL80211_BANDS; band++) {
+ 		if (!wiphy->bands[band])
+ 			continue;
+ 		handle_band_custom(wiphy, wiphy->bands[band], regd);
+ 		bands_set++;
+ 	}
+-
+-	/*
+-	 * no point in calling this if it won't have any effect
+-	 * on your device's supported bands.
+-	 */
+ 	WARN_ON(!bands_set);
+-	new_regd = reg_copy_regd(regd);
+-	if (IS_ERR(new_regd))
+-		return;
+-
+-	rtnl_lock();
+-	scoped_guard(wiphy, wiphy) {
+-		tmp = get_wiphy_regdom(wiphy);
+-		rcu_assign_pointer(wiphy->regd, new_regd);
+-		rcu_free_regdom(tmp);
+-	}
+-	rtnl_unlock();
++	tmp = get_wiphy_regdom(wiphy);
++	rcu_assign_pointer(wiphy->regd, new_regd);
++	rcu_free_regdom(tmp);
++
++	wiphy_unlock(wiphy);
++	if (!rtnl_held)
++		rtnl_unlock();
++}
++
++void wiphy_apply_custom_regulatory(struct wiphy *wiphy,
++				   const struct ieee80211_regdomain *regd)
++{
++	__wiphy_apply_custom_regulatory(wiphy, regd, false);
+ }
+ EXPORT_SYMBOL(wiphy_apply_custom_regulatory);
++
++void wiphy_apply_custom_regulatory_rtnl(struct wiphy *wiphy,
++				      const struct ieee80211_regdomain *regd)
++{
++	ASSERT_RTNL();
++	__wiphy_apply_custom_regulatory(wiphy, regd, true);
++}
++EXPORT_SYMBOL_GPL(wiphy_apply_custom_regulatory_rtnl);
+ 
+ static void reg_set_request_processed(void)
+ {
+--- a/include/net/cfg80211.h
++++ b/include/net/cfg80211.h
+@@ -7264,6 +7264,18 @@
+ 				   const struct ieee80211_regdomain *regd);
+ 
+ /**
++ * wiphy_apply_custom_regulatory_rtnl - custom domain with RTNL already held
++ * @wiphy: wireless device whose lifetime is owned by the caller
++ * @regd: custom driver domain, copied by this function
++ *
++ * The caller owns RTNL, but must not hold the wiphy mutex. Channel and
++ * domain changes are serialized under that mutex. A registered-device
++ * compatibility update must run outside vendor locks (e.g. on a worker).
++ */
++void wiphy_apply_custom_regulatory_rtnl(struct wiphy *wiphy,
++				      const struct ieee80211_regdomain *regd);
++
++/**
+  * freq_reg_info - get regulatory information for the given frequency
+  * @wiphy: the wiphy for which we want to process this rule for
+  * @center_freq: Frequency in KHz for which we want regulatory information for

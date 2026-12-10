@@ -1,0 +1,5 @@
+/etc/config/zapret
+/etc/zapret-manager.nostats
+/opt/zapret-manager-luci/state/
+/opt/zapret-manager-luci/dns
+/opt/zapret-manager-luci/dns_net

@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/* Physical translations of both factory /ubus-bus/vpcie nodes. */
+/ {
+	vpcie@90000000 {
+		compatible = "brcm,bcm963xx-vpcie";
+		reg = <0x90000000 0x08000000>, <0x800e0000 0x100>;
+		interrupts = <GIC_SPI 96 IRQ_TYPE_LEVEL_HIGH>,
+			<GIC_SPI 97 IRQ_TYPE_LEVEL_HIGH>, <GIC_SPI 98 IRQ_TYPE_LEVEL_HIGH>,
+			<GIC_SPI 101 IRQ_TYPE_LEVEL_HIGH>, <GIC_SPI 99 IRQ_TYPE_LEVEL_HIGH>,
+			<GIC_SPI 100 IRQ_TYPE_LEVEL_HIGH>, <GIC_SPI 102 IRQ_TYPE_LEVEL_HIGH>,
+			<GIC_SPI 103 IRQ_TYPE_LEVEL_HIGH>, <GIC_SPI 104 IRQ_TYPE_LEVEL_HIGH>,
+			<GIC_SPI 105 IRQ_TYPE_LEVEL_HIGH>;
+		linux,pci-domain = <0>;
+		brcm,coreid = <0>;
+		brcm,devid = <0x603b>;
+		status = "okay";
+	};
+	vpcie@98000000 {
+		compatible = "brcm,bcm963xx-vpcie";
+		reg = <0x98000000 0x08000000>, <0x800f0000 0x100>;
+		interrupts = <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>,
+			<GIC_SPI 107 IRQ_TYPE_LEVEL_HIGH>, <GIC_SPI 108 IRQ_TYPE_LEVEL_HIGH>,
+			<GIC_SPI 111 IRQ_TYPE_LEVEL_HIGH>, <GIC_SPI 109 IRQ_TYPE_LEVEL_HIGH>,
+			<GIC_SPI 110 IRQ_TYPE_LEVEL_HIGH>, <GIC_SPI 112 IRQ_TYPE_LEVEL_HIGH>,
+			<GIC_SPI 113 IRQ_TYPE_LEVEL_HIGH>, <GIC_SPI 114 IRQ_TYPE_LEVEL_HIGH>,
+			<GIC_SPI 115 IRQ_TYPE_LEVEL_HIGH>;
+		linux,pci-domain = <1>;
+		brcm,coreid = <1>;
+		brcm,devid = <0x6038>;
+		status = "okay";
+	};
+};

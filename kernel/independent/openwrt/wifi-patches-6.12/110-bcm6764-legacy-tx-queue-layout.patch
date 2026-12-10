@@ -1,0 +1,22 @@
+--- a/include/linux/netdevice.h
++++ b/include/linux/netdevice.h
+@@ -665,9 +665,6 @@
+ /*
+  * write-mostly part
+  */
+-#ifdef CONFIG_BQL
+-	struct dql		dql;
+-#endif
+ 	spinlock_t		_xmit_lock ____cacheline_aligned_in_smp;
+ 	int			xmit_lock_owner;
+ 	/*
+@@ -688,6 +685,9 @@
+ #if defined(CONFIG_XPS) && defined(CONFIG_NUMA)
+ 	int			numa_node;
+ #endif
++#ifdef CONFIG_BQL
++	struct dql		dql;
++#endif
+ } ____cacheline_aligned_in_smp;
+ 
+ extern int sysctl_fb_tunnels_only_for_init_net;

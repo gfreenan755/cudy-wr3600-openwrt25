@@ -1,0 +1,56 @@
+From: Cudy WR3600 port
+Subject: [PATCH] BCM6764 polling SPI and read-only NAND on Linux 6.12
+
+The R77 has no HSSPI interrupt in its factory device tree. Retain the
+polling-only quirk and clear write access before registering the MTD master
+and its partitions when the R77 RAM diagnostic requests it.
+
+--- a/drivers/spi/spi-bcmbca-hsspi.c
++++ b/drivers/spi/spi-bcmbca-hsspi.c
+@@ -142,6 +142,11 @@
+ 	if (kstrtou32(buf, 10, &val))
+ 		return -EINVAL;
+ 
++	/* R77 has no wired interrupt in its factory DT. */
++	if (val == HSSPI_WAIT_MODE_INTR &&
++	    of_device_is_compatible(bs->pdev->dev.of_node, "brcm,bcm6764-hsspi"))
++		return -EOPNOTSUPP;
++
+ 	if (val > HSSPI_WAIT_MODE_MAX) {
+ 		dev_warn(dev, "invalid wait mode %u\n", val);
+ 		return -EINVAL;
+@@ -445,9 +450,13 @@
+ 	int irq, ret;
+ 	u32 reg, rate, num_cs = HSSPI_SPI_MAX_CS;
+ 
+-	irq = platform_get_irq(pdev, 0);
+-	if (irq < 0)
+-		return irq;
++	irq = platform_get_irq_optional(pdev, 0);
++	if (irq < 0) {
++		if (irq != -ENXIO ||
++		    !of_device_is_compatible(dev->of_node, "brcm,bcm6764-hsspi"))
++			return irq;
++		irq = 0;
++	}
+ 
+ 	regs = devm_platform_ioremap_resource_byname(pdev, "hsspi");
+ 	if (IS_ERR(regs))
+--- a/drivers/mtd/nand/spi/core.c
++++ b/drivers/mtd/nand/spi/core.c
+@@ -1582,6 +1582,15 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/* Clear the master flag before the partitions inherit it. */
++	if (of_machine_is_compatible("cudy,wr3600-v1") &&
++	    of_property_read_bool(mem->spi->dev.of_node,
++				  "cudy,read-only-diagnostic")) {
++		mtd->flags &= ~MTD_WRITEABLE;
++		dev_info(&mem->spi->dev,
++			 "CUDY_STORAGE_RO: master and partitions reject writes\n");
++	}
++
+ 	ret = mtd_device_register(mtd, NULL, 0);
+ 	if (ret)
+ 		goto err_spinand_cleanup;

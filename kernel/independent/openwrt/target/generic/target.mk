@@ -1,0 +1,5 @@
+ARCH:=arm
+SUBTARGET:=generic
+BOARDNAME:=Cudy WR3600 V1 / R77
+CPU_TYPE:=cortex-a7
+CPU_SUBTYPE:=neon-vfpv4

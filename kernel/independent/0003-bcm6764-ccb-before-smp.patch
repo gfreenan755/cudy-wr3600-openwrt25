@@ -1,0 +1,53 @@
+--- a/arch/arm/mach-bcm/bcm96764.c
++++ b/arch/arm/mach-bcm/bcm96764.c
+@@ -16,6 +16,8 @@
+  *         0x20.. userspace (/init via devmem), 0xEE panic.
+  */
+ #include <linux/io.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
+ #include <linux/init.h>
+ #include <linux/kernel.h>
+ #include <linux/panic.h>
+@@ -222,6 +224,41 @@
+ }
+ late_initcall_sync(bcm96764_mark_late_init);
+ 
++/* BCM6764 CCB setup, derived from the register operation in Cudy's GPL
++ * bcmdrivers/opensource/char/plat-bcm/impl1/bcm_coherency.c.
++ * early_initcall runs before smp_init(), matching the factory kernel order.
++ * This is a CCB enable operation, not an implementation of the unpublished
++ * BCM96764_OUTER_COHERENCY option or a blanket DMA-coherent declaration.
++ */
++static int __init bcm96764_ccb_init(void)
++{
++	struct device_node *node;
++	void __iomem *base;
++	u32 before, after;
++
++	node = of_find_compatible_node(NULL, NULL, "brcm,ccb");
++	if (!node)
++		panic("bcm96764: required CCB device-tree node is missing");
++	base = of_iomap(node, 0);
++	of_node_put(node);
++	if (!base)
++		panic("bcm96764: cannot map the CCB registers");
++
++	before = readl(base + 0x10);
++	if (!(before & 0x1U))
++		writel(before | 0x1U, base + 0x10);
++	/* Complete the posted write before permitting secondary CPU startup. */
++	after = readl(base + 0x10);
++	dsb(sy);
++	iounmap(base);
++	if (!(after & 0x1U))
++		panic("bcm96764: CCB coherency enable did not latch");
++	pr_info("bcm96764: CCB hardware cache coherency enabled (%08x -> %08x)\n",
++		before, after);
++	return 0;
++}
++early_initcall(bcm96764_ccb_init);
++
+ static const char *const bcm96764_dt_compat[] __initconst = {
+ 	"brcm,bcm96764",
+ 	NULL,

@@ -1,0 +1,31 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+START=99
+STOP=01
+EXTRA_COMMANDS="status"
+EXTRA_HELP="        status          Show boot-only Wi-Fi startup state"
+
+start() {
+	/usr/sbin/cudy-wifi-boot start
+}
+
+boot() {
+	# Let the remaining boot sequence finish while the bounded probe runs.
+	/usr/sbin/cudy-wifi-boot start &
+}
+
+status() {
+	/usr/sbin/cudy-wifi-boot status
+}
+
+shutdown() {
+	/usr/sbin/cudy-wifi-boot shutdown
+}
+
+stop() {
+	echo 'Live Wi-Fi stop is unavailable in this experimental build; reboot to apply embedded settings.' >&2
+	return 1
+}
+
+restart() { stop; }
+reload() { stop; }

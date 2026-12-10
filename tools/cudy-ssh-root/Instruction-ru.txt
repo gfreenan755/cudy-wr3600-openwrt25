@@ -1,0 +1,56 @@
+Как сделать первичный доступ к SSH-root роутера:
+Внимание! Этот доступ будет сбрасываться каждый раз при перезагрузке роутера
+При это прописанный пароль от SSH роутер сохраняет.
+Нужно только поднять SSH на порту 2222.
+
+Можно сделать руками как в гайде с 4pda:
+https://4pda.to/forum/index.php?showtopic=1103718&st=820#entry144676444
+Но у меня например базово шла 2.2.9, там нет раздела по настройке VPN, поэтому я пользовался автоматическим скриптом из проекта:
+https://github.com/nomorecoolnicknames/cudy-wr3600-openwrt
+Который используется в моем репозитории, спасибо автору.
+
+Как им пользоваться:
+1. Если пытались ранее почистите ключи в .ssh и .cudy-install. Также в known_hosts очистите записи о роутере, по умолчанию у него 192.168.10.1
+
+Далее делаем так:
+Команда:
+python cudy-install.py --router 192.168.10.1 --password 'password' --ssh-only
+
+Пароль - это текущий пароль от web интерфеса роутера.
+
+Что должно быть:
+python cudy-install.py --router 192.168.10.1 --password 'password' --ssh-only
+ERROR: web login failed — wrong password?
+Если видите такое сообщение, хотя пароль верный, просто запустите команду ещё раз, почему то первый раз логин отклоняется 
+
+Команда:
+python cudy-install.py --router 192.168.10.1 --password 'password' --ssh-only
+Что должно быть:
+==> web login ok
+==> installing our key through the OpenVPN config injection
+==> root SSH accepted our key (took ~0 s)
+==> router: Broadcom BCM96764/R77  | 4.19.294 | /usr/sbin/ubiupdatevol | /bin/bcm_bootstate | rd_metadata: committed 1 valid 1,2 seq 1,2
+==> stock runs from slot 1, installing into slot 2
+==> done. Connect with: ssh -p 2222 -i C:\Users\...\.cudy-install\id_ed25519 root@192.168.10.1
+
+Команда:
+ssh -p 2222 -i C:\Users\...\.cudy-install\id_ed25519 root@192.168.10.1
+Что должно быть:
+The authenticity of host '[192.168.10.1]:2222 ([192.168.10.1]:2222)' can't be established.
+ED25519 key fingerprint is SHA256:OgoC6Dj6WKu3taRejvXRg0crYDbHl4xxa4hF1BREVHk.
+This key is not known by any other names.
+Are you sure you want to continue connecting (yes/no/[fingerprint])? yes
+Warning: Permanently added '[192.168.10.1]:2222' (ED25519) to the list of known hosts.
+
+Далее как попали в SSH, меняем пароль root:
+Команда:
+root@WR3600:~# passwd
+Какая реакция:
+Changing password for root
+New password:
+Bad password: too weak
+Retype password:
+passwd: password for root changed by root
+
+Этот пароль будет нужен в дальнейшем router-status установщику.
+Стоковая прошивка его запоминает, не нужно после каждой перезагрузки менять пароль!

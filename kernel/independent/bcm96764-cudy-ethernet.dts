@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/* The build stages the successful serial DTS under this include name. */
+#include "bcm96764-cudy-base.dtsi"
+
+/ {
+	model = "Cudy WR3600 V1/R77 (Ethernet diagnostic port)";
+
+	/* Resources are the physical translations of the collected factory DTB.
+	 * Only procmon is consumed by the independent PMC driver. */
+	pmc@ffb20000 {
+		compatible = "brcm,bca-pmc-3-2";
+		reg = <0xffb20000 0x240>;
+		reg-names = "procmon";
+	};
+
+	/* Keep the ordinary noncoherent ARM DMA API allocation path. There is
+	 * no dma-coherent property on the factory SYSTEMPORT node either. */
+	ethernet@80340000 {
+		compatible = "brcm,bcmbca-systemport-v2.0";
+		cudy,streaming-rx;
+		reg = <0x80340400 0x2c>, <0x80342000 0x1288>,
+		      <0x80344000 0xe60>, <0x80340000 0x5c>,
+		      <0x80346000 0x2200>, <0x80348200 0x600>;
+		reg-names = "systemport-rbuf-base", "systemport-rdma-base",
+			    "systemport-tdma-base", "systemport-topctrl-base",
+			    "systemport-spe-base", "systemport-intc-base";
+		interrupts = <0 0x4c 4>, <0 0x4d 4>, <0 0x4e 4>,
+			     <0 0x4f 4>, <0 0x50 4>, <0 0x51 4>;
+		interrupt-names = "sysport-irq-0", "sysport-irq-1",
+				  "sysport-irq-2", "sysport-irq-3",
+				  "sysport-irq-4", "sysport-irq-5";
+	};
+
+	switch@80200000 {
+		compatible = "brcm,bcmbca-sf2";
+		reg = <0x80200000 0x72724>, <0x80274000 0x20>,
+		      <0x80286000 0x10>, <0x80281024 0x4>, <0x80281018 0x4>;
+		reg-names = "switchcore-base", "switchreg-base", "switchmdio-base",
+			    "sphy-ctrl", "phy-test-ctrl";
+		phy_base = <8>;
+		phy_wkard_timeout = <25000>;
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			port@0 {
+				reg = <0>;
+				phy-mode = "gmii";
+				phy-handle = <&wan_gphy>;
+			};
+			port@5 { reg = <5>; phy-mode = "serdes"; };
+			port@8 { reg = <8>; phy-mode = "gmii"; management; };
+		};
+	};
+
+	/* This container describes the PHY address for the SF2 driver's own
+	 * MDIO implementation; it does not create a second MDIO controller. */
+	mdio {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		wan_gphy: ethernet-phy@8 { reg = <8>; };
+	};
+
+	ethernet-phy-top@80280000 {
+		compatible = "brcm,eth-phy-top";
+		reg = <0x80280000 0x200>;
+	};
+	serdes@80282000 {
+		compatible = "brcm,serdes1";
+		reg = <0x80282000 0x1300>;
+	};
+	gpio@ff800500 {
+		compatible = "brcm,bca-gpio";
+		reg = <0xff800500 0x20>, <0xff800520 0x20>;
+		reg-names = "gpio-dir", "gpio-data";
+	};
+};

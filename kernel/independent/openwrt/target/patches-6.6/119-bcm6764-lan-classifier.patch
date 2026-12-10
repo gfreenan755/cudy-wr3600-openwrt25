@@ -1,0 +1,399 @@
+Add an opt-in L2 classifier for the WR3600's SysPort LAN and WLAN endpoints.
+
+Cache references to native FDB entries under the bridge hash lock so the
+classifier can share the bridge's lifetime and forwarding policy. Observe
+mode checks cached results against the authoritative lookup. Active mode
+uses the cached destination when its current ports and station qualify.
+
+diff --git a/include/linux/netdevice.h b/include/linux/netdevice.h
+--- a/include/linux/netdevice.h
++++ b/include/linux/netdevice.h
+@@ -1673,9 +1673,15 @@
+ 	bool			(*ndo_flow_xmit_ipv4)(struct sk_buff *skb,
+ 						     struct net_device *dev,
+ 						     const u8 *daddr);
++	/* Optional RX-side bridge classifier endpoints. Must not sleep. */
++	bool			(*ndo_cudy_lan_wired)(const struct net_device *dev);
++	/* Station result: 0 ready, -ENODEV unavailable, -EAGAIN contended. */
++	int			(*ndo_cudy_lan_station)(const struct net_device *dev,
++							const u8 *addr);
+ };
+ 
+ #define NETDEV_HAS_FLOW_XMIT_IPV4 1
++#define NETDEV_HAS_CUDY_LAN_CLASSIFIER 1
+ 
+ /**
+  * enum netdev_priv_flags - &struct net_device priv_flags
+diff --git a/net/bridge/br_private.h b/net/bridge/br_private.h
+--- a/net/bridge/br_private.h
++++ b/net/bridge/br_private.h
+@@ -485,6 +485,8 @@
+ 	BROPT_MST_ENABLED,
+ };
+ 
++#define BR_CUDY_LAN_CACHE_SIZE 64
++
+ struct net_bridge {
+ 	spinlock_t			lock;
+ 	spinlock_t			hash_lock;
+@@ -499,6 +501,7 @@
+ #endif
+ 
+ 	struct rhashtable		fdb_hash_tbl;
++	struct net_bridge_fdb_entry __rcu *cudy_lan_fdb[BR_CUDY_LAN_CACHE_SIZE];
+ 	struct list_head		port_list;
+ #if IS_ENABLED(CONFIG_BRIDGE_NETFILTER)
+ 	union {
+@@ -841,6 +844,11 @@
+ struct net_bridge_fdb_entry *br_fdb_find_rcu(struct net_bridge *br,
+ 					     const unsigned char *addr,
+ 					     __u16 vid);
++extern unsigned int br_cudy_lan_mode;
++extern bool br_cudy_lan_profile_enabled;
++struct net_bridge_fdb_entry *br_cudy_lan_fdb(struct net_bridge_port *src,
++					     const struct sk_buff *skb,
++					     u16 vid, unsigned int mode, bool profile);
+ int br_fdb_test_addr(struct net_device *dev, unsigned char *addr);
+ int br_fdb_fillbuf(struct net_bridge *br, void *buf, unsigned long count,
+ 		   unsigned long off);
+diff --git a/net/bridge/br_input.c b/net/bridge/br_input.c
+--- a/net/bridge/br_input.c
++++ b/net/bridge/br_input.c
+@@ -85,6 +85,8 @@
+ 	struct net_bridge_vlan *vlan;
+ 	struct net_bridge *br;
+ 	bool promisc;
++	unsigned int cudy_mode;
++	bool cudy_profile;
+ 	u16 vid = 0;
+ 	u8 state;
+ 
+@@ -197,7 +199,12 @@
+ 		}
+ 		break;
+ 	case BR_PKT_UNICAST:
+-		dst = br_fdb_find_rcu(br, eth_hdr(skb)->h_dest, vid);
++		cudy_mode = READ_ONCE(br_cudy_lan_mode);
++		cudy_profile = IS_ENABLED(CUDY_DATAPATH_DEBUG) && READ_ONCE(br_cudy_lan_profile_enabled);
++		if (!local_rcv && (cudy_mode == 1 || cudy_mode == 2 || cudy_profile))
++			dst = br_cudy_lan_fdb(p, skb, vid, cudy_mode, cudy_profile);
++		else
++			dst = br_fdb_find_rcu(br, eth_hdr(skb)->h_dest, vid);
+ 		break;
+ 	default:
+ 		break;
+diff --git a/net/bridge/br_fdb.c b/net/bridge/br_fdb.c
+--- a/net/bridge/br_fdb.c
++++ b/net/bridge/br_fdb.c
+@@ -20,6 +20,11 @@
+ #include <linux/atomic.h>
+ #include <asm/unaligned.h>
+ #include <linux/if_vlan.h>
++#include <linux/ktime.h>
++#include <linux/moduleparam.h>
++#include <linux/percpu.h>
++#include <linux/sysfs.h>
++#include <net/ip.h>
+ #include <net/switchdev.h>
+ #include <trace/events/bridge.h>
+ #include "br_private.h"
+@@ -277,6 +282,283 @@
+ 	return fdb_find_rcu(&br->fdb_hash_tbl, addr, vid);
+ }
+ 
++enum br_cudy_lan_dir {
++	CUDY_LAN_DOWNLOAD,
++	CUDY_LAN_UPLOAD,
++	CUDY_LAN_DIRS,
++};
++
++struct br_cudy_lan_stats {
++	unsigned long hits[CUDY_LAN_DIRS];
++	unsigned long selected[CUDY_LAN_DIRS];
++	unsigned long misses[CUDY_LAN_DIRS];
++	unsigned long installs;
++	unsigned long deletes;
++	unsigned long observe_mismatches;
++};
++
++unsigned int br_cudy_lan_mode __read_mostly;
++static DEFINE_PER_CPU(struct br_cudy_lan_stats, br_cudy_lan_stats);
++
++module_param_named(cudy_lan_mode, br_cudy_lan_mode, uint, 0600);
++MODULE_PARM_DESC(cudy_lan_mode, "Cudy LAN classifier: 0 disabled, 1 observe, 2 select cached destinations");
++
++static int br_cudy_lan_stats_get(char *buf, const struct kernel_param *kp)
++{
++	struct br_cudy_lan_stats total = {};
++	int cpu, dir;
++
++	for_each_possible_cpu(cpu) {
++		const struct br_cudy_lan_stats *s = &per_cpu(br_cudy_lan_stats, cpu);
++
++		for (dir = 0; dir < CUDY_LAN_DIRS; dir++) {
++			total.hits[dir] += READ_ONCE(s->hits[dir]);
++			total.selected[dir] += READ_ONCE(s->selected[dir]);
++			total.misses[dir] += READ_ONCE(s->misses[dir]);
++		}
++		total.installs += READ_ONCE(s->installs);
++		total.deletes += READ_ONCE(s->deletes);
++		total.observe_mismatches += READ_ONCE(s->observe_mismatches);
++	}
++
++	return sysfs_emit(buf,
++			  "direction hits selected misses\n"
++			  "download %lu %lu %lu\n"
++			  "upload %lu %lu %lu\n"
++			  "installs=%lu deletes=%lu observe_mismatches=%lu\n",
++			  total.hits[CUDY_LAN_DOWNLOAD], total.selected[CUDY_LAN_DOWNLOAD],
++			  total.misses[CUDY_LAN_DOWNLOAD], total.hits[CUDY_LAN_UPLOAD],
++			  total.selected[CUDY_LAN_UPLOAD], total.misses[CUDY_LAN_UPLOAD],
++			  total.installs, total.deletes, total.observe_mismatches);
++}
++
++static const struct kernel_param_ops br_cudy_lan_stats_ops = {
++	.get = br_cudy_lan_stats_get,
++};
++module_param_cb(cudy_lan_stats, &br_cudy_lan_stats_ops, NULL, 0444);
++
++enum br_cudy_lan_timing {
++	CUDY_LAN_NATIVE,
++	CUDY_LAN_CACHE_HIT,
++	CUDY_LAN_CACHE_MISS,
++	CUDY_LAN_TIMINGS,
++};
++
++struct br_cudy_lan_profile_counts {
++	unsigned long seq[CUDY_LAN_DIRS];
++	unsigned long cache_misses[CUDY_LAN_DIRS];
++	unsigned long station_unavailable[CUDY_LAN_DIRS];
++	unsigned long station_contended[CUDY_LAN_DIRS];
++};
++
++struct br_cudy_lan_timing_stats {
++	atomic64_t samples;
++	atomic64_t ns;
++};
++
++bool br_cudy_lan_profile_enabled __read_mostly;
++static DEFINE_PER_CPU(struct br_cudy_lan_profile_counts, br_cudy_lan_profile_counts);
++static struct br_cudy_lan_timing_stats br_cudy_lan_timings[CUDY_LAN_DIRS][CUDY_LAN_TIMINGS];
++
++module_param_named(cudy_lan_profile_enabled, br_cudy_lan_profile_enabled, bool, 0600);
++MODULE_PARM_DESC(cudy_lan_profile_enabled, "Sample native and cached LAN destination lookup costs");
++
++static int br_cudy_lan_profile_get(char *buf, const struct kernel_param *kp)
++{
++	int len, dir, cpu;
++
++	len = sysfs_emit(buf,
++			 "direction native_samples native_ns cache_hit_samples cache_hit_ns cache_miss_samples cache_miss_ns cache_misses station_unavailable station_contended\n");
++	for (dir = 0; dir < CUDY_LAN_DIRS; dir++) {
++		struct br_cudy_lan_timing_stats *timings = br_cudy_lan_timings[dir];
++		unsigned long misses = 0, unavailable = 0, contended = 0;
++
++		for_each_possible_cpu(cpu) {
++			const struct br_cudy_lan_profile_counts *counts;
++
++			counts = &per_cpu(br_cudy_lan_profile_counts, cpu);
++			misses += READ_ONCE(counts->cache_misses[dir]);
++			unavailable += READ_ONCE(counts->station_unavailable[dir]);
++			contended += READ_ONCE(counts->station_contended[dir]);
++		}
++		len += sysfs_emit_at(buf, len, "%s %llu %llu %llu %llu %llu %llu %lu %lu %lu\n",
++				     dir == CUDY_LAN_UPLOAD ? "upload" : "download",
++				     atomic64_read(&timings[CUDY_LAN_NATIVE].samples),
++				     atomic64_read(&timings[CUDY_LAN_NATIVE].ns),
++				     atomic64_read(&timings[CUDY_LAN_CACHE_HIT].samples),
++				     atomic64_read(&timings[CUDY_LAN_CACHE_HIT].ns),
++				     atomic64_read(&timings[CUDY_LAN_CACHE_MISS].samples),
++				     atomic64_read(&timings[CUDY_LAN_CACHE_MISS].ns),
++				     misses, unavailable, contended);
++	}
++	return len;
++}
++
++static const struct kernel_param_ops br_cudy_lan_profile_ops = {
++	.get = br_cudy_lan_profile_get,
++};
++module_param_cb(cudy_lan_profile, &br_cudy_lan_profile_ops, NULL, 0444);
++
++static void br_cudy_lan_record_timing(enum br_cudy_lan_dir dir,
++				      enum br_cudy_lan_timing timing, u64 start_ns)
++{
++	struct br_cudy_lan_timing_stats *stats = &br_cudy_lan_timings[dir][timing];
++
++	atomic64_add(ktime_get_ns() - start_ns, &stats->ns);
++	atomic64_inc(&stats->samples);
++}
++
++static void br_cudy_lan_record_station(enum br_cudy_lan_dir dir, int result)
++{
++	if (result == -ENODEV)
++		this_cpu_inc(br_cudy_lan_profile_counts.station_unavailable[dir]);
++	else if (result == -EAGAIN)
++		this_cpu_inc(br_cudy_lan_profile_counts.station_contended[dir]);
++}
++
++#define BR_CUDY_LAN_PROFILE_MASK 63
++
++static unsigned int br_cudy_lan_slot(const unsigned char *addr)
++{
++	return jhash(addr, ETH_ALEN, 0) & (BR_CUDY_LAN_CACHE_SIZE - 1);
++}
++
++static int br_cudy_lan_pair(const struct net_bridge_port *src,
++			    const struct net_bridge_fdb_entry *fdb,
++			    const struct ethhdr *eth, bool upload)
++{
++	const struct net_device_ops *wired_ops, *wlan_ops;
++	const struct net_device *wired, *wlan;
++	const struct net_bridge_port *dst;
++	const u8 *station;
++
++	if (!fdb || fdb->key.vlan_id ||
++	    !ether_addr_equal(fdb->key.addr.addr, eth->h_dest))
++		return -ENOENT;
++	if (READ_ONCE(fdb->flags) || has_expired(src->br, fdb))
++		return -EINVAL;
++
++	dst = READ_ONCE(fdb->dst);
++	if (!dst || dst == src || READ_ONCE(dst->state) != BR_STATE_FORWARDING ||
++	    !netif_running(dst->dev) || !netif_carrier_ok(dst->dev) ||
++	    (READ_ONCE(dst->flags) & BR_PORT_LOCKED))
++		return -EINVAL;
++
++	wired = upload ? dst->dev : src->dev;
++	wlan = upload ? src->dev : dst->dev;
++	station = upload ? eth->h_source : eth->h_dest;
++	wired_ops = wired->netdev_ops;
++	wlan_ops = wlan->netdev_ops;
++
++	if (!wired_ops || !wired_ops->ndo_cudy_lan_wired ||
++	    !wlan_ops || !wlan_ops->ndo_cudy_lan_station ||
++	    !wired_ops->ndo_cudy_lan_wired(wired))
++		return -EINVAL;
++	return wlan_ops->ndo_cudy_lan_station(wlan, station);
++}
++
++struct net_bridge_fdb_entry *br_cudy_lan_fdb(struct net_bridge_port *src,
++					     const struct sk_buff *skb,
++					     u16 vid, unsigned int mode, bool profile)
++{
++	const struct net_device_ops *ops = src->dev->netdev_ops;
++	const struct ethhdr *eth = eth_hdr(skb);
++	struct net_bridge *br = src->br;
++	struct net_bridge_fdb_entry *cached, *fdb;
++	enum br_cudy_lan_dir dir;
++	struct iphdr header;
++	const struct iphdr *ip;
++	unsigned int slot;
++	u64 start_ns = 0;
++	bool sample;
++	int result;
++
++	/* Limit the prototype to ordinary LAN data. All bridge ingress and
++	 * egress hooks still run on a cache hit.
++	 */
++	if (!ops || (!ops->ndo_cudy_lan_station && !ops->ndo_cudy_lan_wired) ||
++	    strcmp(br->dev->name, "br-lan") || vid || br_opt_get(br, BROPT_VLAN_ENABLED) ||
++	    READ_ONCE(src->state) != BR_STATE_FORWARDING ||
++	    (READ_ONCE(src->flags) & BR_PORT_LOCKED) ||
++	    !netif_running(src->dev) || !netif_carrier_ok(src->dev) ||
++	    skb->protocol != htons(ETH_P_IP) || skb_vlan_tag_present(skb) ||
++	    skb->mark || skb->priority || skb_is_gso(skb) ||
++	    skb->ip_summed == CHECKSUM_PARTIAL)
++		return br_fdb_find_rcu(br, eth->h_dest, vid);
++
++	ip = skb_header_pointer(skb, 0, sizeof(header), &header);
++	if (!ip || ip->version != 4 || ip->ihl != 5 || (ip->tos & 0xfc) ||
++	    ip_is_fragment(ip) || ntohs(ip->tot_len) < sizeof(header) ||
++	    ntohs(ip->tot_len) > skb->len ||
++	    (ip->protocol != IPPROTO_TCP && ip->protocol != IPPROTO_UDP))
++		return br_fdb_find_rcu(br, eth->h_dest, vid);
++
++	dir = ops->ndo_cudy_lan_station ? CUDY_LAN_UPLOAD : CUDY_LAN_DOWNLOAD;
++	sample = profile && !(this_cpu_inc_return(br_cudy_lan_profile_counts.seq[dir]) &
++			      BR_CUDY_LAN_PROFILE_MASK);
++	if (mode != 1 && mode != 2) {
++		if (sample)
++			start_ns = ktime_get_ns();
++		fdb = br_fdb_find_rcu(br, eth->h_dest, vid);
++		if (sample)
++			br_cudy_lan_record_timing(dir, CUDY_LAN_NATIVE, start_ns);
++		return fdb;
++	}
++
++	if (sample)
++		start_ns = ktime_get_ns();
++	slot = br_cudy_lan_slot(eth->h_dest);
++	cached = rcu_dereference(br->cudy_lan_fdb[slot]);
++	result = br_cudy_lan_pair(src, cached, eth, dir == CUDY_LAN_UPLOAD);
++	if (sample)
++		br_cudy_lan_record_timing(dir, result ? CUDY_LAN_CACHE_MISS :
++					  CUDY_LAN_CACHE_HIT, start_ns);
++	if (profile) {
++		if (result == -ENOENT)
++			this_cpu_inc(br_cudy_lan_profile_counts.cache_misses[dir]);
++		br_cudy_lan_record_station(dir, result);
++	}
++
++	if (!result) {
++		this_cpu_inc(br_cudy_lan_stats.hits[dir]);
++		if (mode == 2) {
++			this_cpu_inc(br_cudy_lan_stats.selected[dir]);
++			return cached;
++		}
++	} else {
++		this_cpu_inc(br_cudy_lan_stats.misses[dir]);
++	}
++
++	if (sample)
++		start_ns = ktime_get_ns();
++	fdb = br_fdb_find_rcu(br, eth->h_dest, vid);
++	if (sample)
++		br_cudy_lan_record_timing(dir, CUDY_LAN_NATIVE, start_ns);
++
++	if (!result) {
++		if (cached != fdb)
++			this_cpu_inc(br_cudy_lan_stats.observe_mismatches);
++		return fdb;
++	}
++
++	if (fdb == cached)
++		return fdb;
++	result = br_cudy_lan_pair(src, fdb, eth, dir == CUDY_LAN_UPLOAD);
++	if (profile)
++		br_cudy_lan_record_station(dir, result);
++	if (result || !spin_trylock_bh(&br->hash_lock))
++		return fdb;
++
++	/* The FDB can be unlinked between lookup and taking hash_lock. */
++	if (fdb_find_rcu(&br->fdb_hash_tbl, eth->h_dest, vid) == fdb &&
++	    rcu_access_pointer(br->cudy_lan_fdb[slot]) != fdb) {
++		rcu_assign_pointer(br->cudy_lan_fdb[slot], fdb);
++		this_cpu_inc(br_cudy_lan_stats.installs);
++	}
++	spin_unlock_bh(&br->hash_lock);
++	return fdb;
++}
++
+ /* When a static FDB entry is added, the mac address from the entry is
+  * added to the bridge private HW address list and all required ports
+  * are then updated with the new information.
+@@ -330,6 +612,15 @@
+ 	if (test_bit(BR_FDB_STATIC, &f->flags))
+ 		fdb_del_hw_addr(br, f->key.addr.addr);
+ 
++	/* Removal and cache publication share hash_lock. Readers hold RCU. */
++	if (!f->key.vlan_id) {
++		unsigned int slot = br_cudy_lan_slot(f->key.addr.addr);
++
++		if (rcu_access_pointer(br->cudy_lan_fdb[slot]) == f) {
++			RCU_INIT_POINTER(br->cudy_lan_fdb[slot], NULL);
++			this_cpu_inc(br_cudy_lan_stats.deletes);
++		}
++	}
+ 	hlist_del_init_rcu(&f->fdb_node);
+ 	rhashtable_remove_fast(&br->fdb_hash_tbl, &f->rhnode,
+ 			       br_fdb_rht_params);

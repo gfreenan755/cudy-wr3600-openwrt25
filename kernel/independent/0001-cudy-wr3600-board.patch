@@ -1,0 +1,47 @@
+--- a/arch/arm/mach-bcm/Kconfig
++++ b/arch/arm/mach-bcm/Kconfig
+@@ -225,6 +225,14 @@
+ 	  This enables support for Broadcom BCA ARM A7 broadband chipsets,
+ 	  including various DSL, PON and Wireless family of chips.
+ 
++config MACH_CUDY_WR3600
++	bool "Cudy WR3600 V1 (BCM6764) experimental port"
++	depends on ARCH_BCMBCA_CORTEXA7
++	help
++	  Board match, diagnostic markers and watchdog for the R77 board.
++	  This selects a board-specific kernel load offset of 0x108000.
++	  DMA and proprietary Wi-Fi compatibility require hardware testing.
++
+ config ARCH_BCMBCA_CORTEXA9
+ 	bool "Cortex-A9 SoCS"
+ 	select ARM_ERRATA_754322
+--- a/arch/arm/mach-bcm/Makefile
++++ b/arch/arm/mach-bcm/Makefile
+@@ -56,6 +56,8 @@
+ obj-$(CONFIG_SMP)		+= platsmp-brcmstb.o
+ endif
+ 
++obj-$(CONFIG_MACH_CUDY_WR3600) += bcm96764.o
++
+ # BCMBCA
+ ifeq ($(CONFIG_ARCH_BCMBCA),y)
+ obj-$(CONFIG_SMP)		+= bcm63xx_smp.o bcm63xx_pmb.o
+--- a/arch/arm/Makefile
++++ b/arch/arm/Makefile
+@@ -154,6 +154,8 @@
+ textofs-y	:= 0x00008000
+ # RTD1195 has Boot ROM at start of address space
+ textofs-$(CONFIG_ARCH_REALTEK)  := 0x00108000
++# BCM6764: preserve the boot firmware reservation below the kernel.
++textofs-$(CONFIG_MACH_CUDY_WR3600) := 0x00108000
+ # SA1111 DMA bug: we don't want the kernel to live in precious DMA-able memory
+ ifeq ($(CONFIG_ARCH_SA1100),y)
+ textofs-$(CONFIG_SA1111) := 0x00208000
+--- a/arch/arm/boot/dts/broadcom/Makefile
++++ b/arch/arm/boot/dts/broadcom/Makefile
+@@ -1,4 +1,5 @@
+ # SPDX-License-Identifier: GPL-2.0
++dtb-$(CONFIG_MACH_CUDY_WR3600) += bcm96764-cudy.dtb
+ # Enables support for device-tree overlays
+ DTC_FLAGS_bcm2835-rpi-b := -@
+ DTC_FLAGS_bcm2835-rpi-a := -@
